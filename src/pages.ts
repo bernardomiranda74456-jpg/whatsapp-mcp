@@ -7,10 +7,10 @@ export function messagePage(title: string, text: string, status?: { href: string
 }
 
 /** `notice`: HTML a deployment puts above the button (see extension.ts), e.g. that signups are closed. Never user input. */
-export function consentPage(clientName: string, signInUrl: string, notice = '') {
+export function consentPage(clientName: string, signInUrl: string, notice = '', canSend = false) {
   return page('Allow access', `
-<h1>Give ${esc(clientName)} read access?</h1>
-<p>It will be able to search and read your WhatsApp messages, and to save names for phone numbers. It can't send anything.</p>
+<h1>Give ${esc(clientName)} ${canSend ? 'access to read and send' : 'read access'}?</h1>
+<p>It will be able to search and read your WhatsApp messages, and to save names for phone numbers. ${canSend ? 'It will also be able to send text messages as you, to chats you already have.' : "It can't send anything."}</p>
 ${notice ? `<p class="notice">${notice}</p>` : ''}
 <a class="button" href="${esc(signInUrl)}">Continue</a>
 <p class="muted" style="margin-top:20px"><a href="/privacy">Privacy policy</a> and <a href="/tos">terms of service</a></p>`);

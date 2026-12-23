@@ -4,7 +4,7 @@
 
 **Fully hosted WhatsApp MCP.** Search personal and group chats with Claude, ChatGPT or Grok. Voice notes and files included. Encrypted at rest with AES-256-GCM.
 
-No Python, no VPS, no obscure terminal commands. Scan a QR code with your phone, set up a connector in your assistant, and that's it. It only reads: your assistant can't send, edit or delete anything in WhatsApp.
+No Python, no VPS, no obscure terminal commands. Scan a QR code with your phone, set up a connector in your assistant, and that's it. This fork can also send text messages, in two steps, when `ENABLE_SENDING` is `yes`. It can't edit or delete anything in WhatsApp.
 
 Built by [@finereli](https://x.com/finereli). Questions and bug reports go in an issue here, or to me on X.
 
@@ -47,7 +47,7 @@ Your messages live in a SQLite database inside a Durable Object in Cloudflare, o
 
 ## What it guarantees, and what it doesn't
 
-**It only reads.** There are no tools that send, edit or delete anything in WhatsApp.
+**It reads, and sends only if you turn that on.** With `ENABLE_SENDING` set to `yes` there are two more tools: `draft_message` stores a draft and `send_draft` sends it. Nothing edits or deletes anything in WhatsApp.
 
 **Your messages are encrypted at rest. Whether the operator can read them depends on how it is run.**
 - **Your own copy** (`OWNER_PASSWORD`): the key comes from your password. There is no master key and no recovery key. Not Cloudflare, and not someone who copies the database, can read your stored messages without it.
@@ -341,7 +341,7 @@ Lost that file, or deploying from a new machine? `CLOUDFLARE_API_TOKEN=... node 
 - **Offer an opt-in background sync.** Today nothing can decrypt when nobody is signed in, so there is no scheduled pull. A "keep syncing" setting could store the data key wrapped by a server secret. That is a weaker mode and should be labeled as one. Don't make it the default.
 - **Add a way to change the password.** `rewrap` in `vault.ts` does the cryptography, and `replaceAccount` in the Durable Object stores the result. Nothing calls them yet.
 - **Other ways to fill in names.** Anything that can produce `{ jid, name }` rows can call `store.setCustomNames`. A CSV upload, a CardDAV pull or a scheduled job would all work. The agent route exists so the server needs no credentials for any of them.
-- **Sending messages.** Not built, on purpose. Think hard before adding it.
+- **Sending messages.** Added in this fork, off unless `ENABLE_SENDING` is `yes`. The rules are in `src/outbox.ts`: text only, existing chats only, the send must repeat the draft exactly, each draft works once and expires in 30 minutes, 20 a day. The server cannot see whether the person really approved: that depends on the assistant and on the app's own permission prompt for `send_draft`.
 
 ## Debugging
 

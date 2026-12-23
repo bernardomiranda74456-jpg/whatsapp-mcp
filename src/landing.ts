@@ -36,7 +36,7 @@ export function llmsTxt(origin: string): string {
   const mcp = `${origin}/mcp`;
   return `# WhatsApp MCP
 
-A read-only MCP server that lets an AI assistant search and read the user's own WhatsApp messages. It can't send, edit or delete anything. Open source: ${REPO}
+An MCP server that lets an AI assistant search and read the user's own WhatsApp messages. If the owner turned sending on, it can also send text messages the owner approves; otherwise it can't. It never edits or deletes anything. Open source: ${REPO}
 
 ## If a user asked you to set this up
 
@@ -66,7 +66,7 @@ export function landingPage(origin: string, caps: { contact?: string } = {}): st
   const host = new URL(origin).host;
   const pasteMessage = `Set up WhatsApp for me via ${host}. Read ${origin}/llms.txt and walk me through it.`;
   const first = SCENE;
-  const description = `${subline} Read-only, stored encrypted, open source.`;
+  const description = `${subline} Stored encrypted, open source.`;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -236,7 +236,7 @@ footer p { margin: 0; max-width: none; }
     <div>
       <h2>What you can count on</h2>
       <ul class="facts yes">
-        <li><strong>It only reads.</strong>Your assistant can search and read your messages and remember names you give it. It can't send, edit or delete anything in WhatsApp.</li>
+        <li><strong>It reads, and sends only if you turn that on.</strong>Your assistant can search and read your messages and remember names you give it. Sending is off unless the owner enables it, and it never edits or deletes anything in WhatsApp.</li>
         <li><strong>Your messages are stored encrypted.</strong>The key is made from your password and never stored in the clear. Without the password the stored copy is unreadable to everyone, including anyone with access to the database. There is no master key.</li>
         <li><strong>You can check.</strong>The code is open source, and this is your own copy.</li>
         <li><strong>You can leave.</strong>To unlink WhatsApp and erase everything, press one button on your dashboard.</li>

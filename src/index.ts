@@ -1,5 +1,5 @@
 /**
- * whatsapp-mcp - a read-only MCP server over your own WhatsApp history.
+ * whatsapp-mcp - an MCP server over your own WhatsApp history.
  *
  * OAuth (workers-oauth-provider) fronts /mcp. Approving a client means signing in (see auth.ts); if WhatsApp
  * isn't linked yet, the same flow continues into the pairing screen, so a first connection links the phone and
@@ -42,6 +42,8 @@ export interface Env extends AuthEnv, NotifyEnv {
   CONTACT_X?: string;
   /** Country code (digits, no +) for phone numbers given without one, e.g. "972". */
   DEFAULT_COUNTRY_CODE?: string;
+  /** "yes" adds draft_message and send_draft, which can send WhatsApp messages. Anything else leaves the server read-only. */
+  ENABLE_SENDING?: string;
   /** Workers AI. Turns on transcribe_audio, which runs voice notes through a speech model on Cloudflare. Optional. */
   AI?: Ai;
   /** Workers AI model for transcription. Optional; see DEFAULT_TRANSCRIBE_MODEL in transcribe.ts. */
@@ -101,7 +103,7 @@ const ownerHandler = {
     if (path === '/authorize') {
       const oauth = await env.OAUTH_PROVIDER.parseAuthRequest(request);
       const client = await env.OAUTH_PROVIDER.lookupClient(oauth.clientId);
-      return html(consentPage(client?.clientName ?? 'An app', await startSignIn(env, url.origin, { oauth })));
+      return html(consentPage(client?.clientName ?? 'An app', await startSignIn(env, url.origin, { oauth }), '', env.ENABLE_SENDING === 'yes'));
     }
     if (path === '/setup') {
       // ?again=1: sign in again even with a session (a deployment's sign-in may learn something new, like an email)

@@ -14,7 +14,7 @@
 import { WriteTally, countingSql } from './write-tally.js';
 import { liveIntervals } from './polyfills.js';
 import { DurableObject } from 'cloudflare:workers';
-import { makeWASocket, DisconnectReason, proto } from '@whiskeysockets/baileys';
+import { makeWASocket, DisconnectReason, generateMessageIDV2, proto } from '@whiskeysockets/baileys';
 import type { WASocket } from '@whiskeysockets/baileys';
 import qrcode from 'qrcode-generator';
 import { sqliteAuthState } from './auth-state.js';
@@ -23,6 +23,7 @@ import type { MediaKind, MediaRef } from './store.js';
 import { downloadMedia } from './media.js';
 import { MAX_AUDIO_BYTES, transcribe } from './transcribe.js';
 import { Vault } from './vault.js';
+import { addDraft, emptyOutbox, takeDraft, tidy, type Draft, type OutboxState } from './outbox.js';
 import { VERSION_REFUSED, useLiveVersion, waVersion } from './wa-version.js';
 import { FAILURE_HINT, RETRY_MS, pullFailed, type PullFailure } from './pull-outcome.js';
 import type { AccountRecord } from './vault.js';
@@ -603,6 +604,65 @@ export class WhatsAppStore extends DurableObject<Env> {
     }
   }
 
+  // ---------- sending (see outbox.ts; off unless ENABLE_SENDING is "yes") ----------
+
+  private justSent = new Map<string, proto.IMessage>();
+
+  private outbox(): OutboxState {
+    const raw = this.meta('outbox');
+    const s = raw ? this.keyed().vault.open<OutboxState>(Buffer.from(raw, 'base64'), 'outbox') : emptyOutbox();
+    return tidy(s, Date.now(), new Date().toISOString().slice(0, 10));
+  }
+  private saveOutbox(s: OutboxState) { this.setMeta('outbox', b64(this.keyed().vault.seal(s, 'outbox'))); }
+  private sendingOn() { if (this.env.ENABLE_SENDING !== 'yes') throw new Error('sending is turned off on this server'); }
+
+  /** Store a draft for a chat that already exists here. Sends nothing. */
+  draftMessage(jid: string, text: string): { ok: true; draft: Draft } | { ok: false; error: string } {
+    try {
+      this.sendingOn();
+      const chat = this.store.listChats(jid, 1_000).find((c) => c.jid === jid);
+      if (!chat) throw new Error('there is no conversation with that chat yet, and this server never starts new ones');
+      const draft: Draft = { id: crypto.randomUUID().slice(0, 8), jid, name: chat.name, text, at: Date.now() };
+      this.saveOutbox(addDraft(this.outbox(), draft));
+      return { ok: true, draft };
+    } catch (e: any) { return { ok: false, error: e?.message ?? 'unknown error' }; }
+  }
+
+  /**
+   * Send one draft, at most once. It is taken out of the outbox before anything is awaited, so two calls can't both
+   * send it; it goes back only if the connection failed before WhatsApp was handed anything.
+   */
+  async sendDraft(q: { id: string; chat: string; text: string }): Promise<{ ok: true; name: string; confirmed: boolean } | { ok: false; error: string; unsure?: boolean }> {
+    let handed = false;
+    let draft: Draft | null = null;
+    try {
+      this.sendingOn();
+      const t = takeDraft(this.outbox(), q);
+      draft = t.draft;
+      this.saveOutbox(t.state);
+      const { jid, text, name } = draft;
+      return await this.withSocket(async (sock) => {
+        const messageId = generateMessageIDV2(sock.user?.id);
+        this.justSent.set(messageId, { conversation: text });
+        if (this.justSent.size > 20) this.justSent.delete(this.justSent.keys().next().value!);
+        // listen before sending, so a quick answer isn't missed
+        const ack = (sock.waitForMessage(messageId, 15_000) as Promise<any>).catch(() => undefined);
+        handed = true;
+        await sock.sendMessage(jid, { text, linkPreview: null }, { messageId });
+        const a = await ack;
+        if (a?.attrs?.error) return { ok: false as const, error: `WhatsApp refused it (code ${a.attrs.error})` };
+        await new Promise((r) => setTimeout(r, 3_000)); // stay a moment for a device that asks for it again
+        return { ok: true as const, name, confirmed: Boolean(a) };
+      });
+    } catch (e: any) {
+      if (draft && !handed) {
+        const s = this.outbox();
+        this.saveOutbox({ ...s, drafts: [...s.drafts, draft], sent: Math.max(0, s.sent - 1) });
+      }
+      return { ok: false, error: e?.message ?? 'unknown error', ...(handed ? { unsure: true } : {}) };
+    }
+  }
+
   // ---------- the session ----------
 
   private sock: WASocket | null = null;
@@ -694,7 +754,8 @@ export class WhatsAppStore extends DurableObject<Env> {
           // Dec 2026) made linking by phone code fail, and that is the only way to link from a phone alone
           markOnlineOnConnect: false, // stay invisible so the phone keeps notifying
           generateHighQualityLinkPreview: false,
-          getMessage: async () => undefined,
+          // a recipient's device that couldn't read a message asks for it again; only what was just sent is kept, in memory
+          getMessage: async (key) => (key.id ? this.justSent.get(key.id) : undefined),
         });
         this.sock = sock;
 
