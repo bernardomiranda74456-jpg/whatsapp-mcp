@@ -18,5 +18,6 @@
   ],
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "1dd78c3264bd40328910799fed83a668" }],
   "limits": { "cpu_ms": 300000 },
+  "ai": { "binding": "AI" },
   "vars": { "TIMEZONE": "America/Sao_Paulo", "DEFAULT_COUNTRY_CODE": "55", "ENABLE_SENDING": "yes" }
 }
