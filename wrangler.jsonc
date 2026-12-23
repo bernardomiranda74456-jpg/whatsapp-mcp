@@ -5,50 +5,18 @@
   "compatibility_date": "2025-09-01",
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
-
-  // Baileys needs three things workerd doesn't have. See "What to know before changing things" in the README.
   "alias": {
     "ws": "./src/ws-shim.ts",
     "lru-cache": "./src/lru-shim.ts",
     "whatsapp-rust-bridge": "./vendor/whatsapp-rust-bridge/index.js"
   },
   "rules": [{ "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": true }],
-
-  // One Durable Object holds the linked WhatsApp session and the message store (its SQLite).
-  // v2 made a Registry class that earlier versions used; it stays as an empty class so existing deploys still apply.
   "durable_objects": { "bindings": [{ "name": "WA", "class_name": "WhatsAppStore" }] },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["WhatsAppStore"] },
     { "tag": "v2", "new_sqlite_classes": ["Registry"] }
   ],
-
-  // The OAuth provider's token store. Create it, then paste the id:
-  //   npx wrangler kv namespace create OAUTH_KV
-  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "REPLACE_WITH_KV_NAMESPACE_ID" }],
-
-  // First history import decodes a lot of protobuf; the default CPU budget is too small. Needs Workers Paid.
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "1dd78c3264bd40328910799fed83a668" }],
   "limits": { "cpu_ms": 300000 },
-
-  // There is no daily pull: messages are encrypted with a key that exists only while someone is signed in,
-  // so syncing happens when an agent asks (see "Things to know" in the README).
-
-  // Sign-in: `npx wrangler secret put OWNER_PASSWORD` (12+ characters). The first sign-in creates your account.
-  // Without it, nobody can sign in.
-  //
-  // Optional: your own domain instead of workers.dev.
-  //   "routes": [{ "pattern": "whatsapp.example.com", "custom_domain": true }],
-  //
-  // Optional: email alerts (the hourly check below uses them). Needs Email Routing on your domain, with your
-  // address verified there:
-  //   "send_email": [{ "name": "ALERT_EMAIL", "destination_address": "you@example.com" }],
-  //   "vars": { "ALERT_TO": "you@example.com", "ALERT_FROM": "whatsapp-mcp@your-domain.com" }
-  //
-  // Optional: an hourly check that WhatsApp still lets this server in, with an email when it stops. Needs the email
-  // settings above, and this exact schedule next to any others: "triggers": { "crons": ["17 * * * *"] }
-  //
-  // Optional: voice note transcription (the transcribe_audio tool) with Workers AI, billed to your account:
-  //   "ai": { "binding": "AI" },
-  //   The default model is Whisper large-v3-turbo. Another one: "vars": { "TRANSCRIBE_MODEL": "@cf/openai/whisper" }
-  //
-  // Optional: "vars": { "TIMEZONE": "Europe/Lisbon", "OPERATOR_NAME": "Your name", "CONTACT_X": "yourhandle", "DEFAULT_COUNTRY_CODE": "351" }
+  "vars": { "TIMEZONE": "America/Sao_Paulo", "DEFAULT_COUNTRY_CODE": "55" }
 }
