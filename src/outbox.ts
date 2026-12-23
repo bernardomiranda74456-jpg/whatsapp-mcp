@@ -1,7 +1,7 @@
 /**
  * Sending, in two steps: a draft that is only stored, then a send that has to repeat the draft exactly.
  *
- * Off unless the ENABLE_SENDING var is "yes". The rules live here, apart from WhatsApp, so they can be tested:
+ * Off unless the ENABLE_SENDING var is "yes", and then only for numbers whose own switch is on (sendingAllowed). The rules live here, apart from WhatsApp, so they can be tested:
  * a draft works once, expires, only goes to a chat that already exists, and there is a daily limit.
  */
 export interface Draft { id: string; jid: string; name: string; text: string; at: number }
@@ -11,6 +11,9 @@ export const DRAFT_TTL_MS = 30 * 60_000;
 export const DAILY_LIMIT = 20;
 export const MAX_TEXT = 2_000;
 const MAX_DRAFTS = 20;
+
+/** A number's own switch: the first number starts on, any other starts off. Only the signed-in page changes it, never an agent. */
+export const sendingAllowed = (stored: string | null | undefined, slot: number) => (stored ? stored === 'on' : slot === 1);
 
 export const emptyOutbox = (): OutboxState => ({ drafts: [], day: '', sent: 0 });
 /** People and groups. Never channels, broadcast lists or status. */

@@ -23,7 +23,7 @@ import type { MediaKind, MediaRef } from './store.js';
 import { downloadMedia } from './media.js';
 import { MAX_AUDIO_BYTES, transcribe } from './transcribe.js';
 import { Vault } from './vault.js';
-import { addDraft, emptyOutbox, takeDraft, tidy, type Draft, type OutboxState } from './outbox.js';
+import { addDraft, emptyOutbox, sendingAllowed, takeDraft, tidy, type Draft, type OutboxState } from './outbox.js';
 import { VERSION_REFUSED, useLiveVersion, waVersion } from './wa-version.js';
 import { FAILURE_HINT, RETRY_MS, pullFailed, type PullFailure } from './pull-outcome.js';
 import type { AccountRecord } from './vault.js';
@@ -383,12 +383,12 @@ export class WhatsAppStore extends DurableObject<Env> {
   cardInfo() {
     return {
       paired: this.auth.isPaired(), phone: this.phone(), running: Boolean(this.session), progress: this.historyProgress,
-      lastPull: this.lastPull(), failure: this.lastFailure(), ...this.standing(), ...this.store.counts(),
+      lastPull: this.lastPull(), failure: this.lastFailure(), sendingSwitch: this.sendingSwitch(), ...this.standing(), ...this.store.counts(),
     };
   }
 
   linkInfo() {
-    return { paired: this.auth.isPaired(), phone: this.phone(), lastPull: this.lastPull(), failure: this.lastFailure(), undecryptable: this.undecryptable(), unnamed: this.store.unnamedCount(), ...this.standing(), ...(this.meta('full') === '1' ? { fullReason: this.fullReason() } : {}), ...this.store.counts() };
+    return { paired: this.auth.isPaired(), phone: this.phone(), lastPull: this.lastPull(), failure: this.lastFailure(), sendingSwitch: this.sendingSwitch(), undecryptable: this.undecryptable(), unnamed: this.store.unnamedCount(), ...this.standing(), ...(this.meta('full') === '1' ? { fullReason: this.fullReason() } : {}), ...this.store.counts() };
   }
 
   lastPull(): number {
@@ -614,12 +614,22 @@ export class WhatsAppStore extends DurableObject<Env> {
     return tidy(s, Date.now(), new Date().toISOString().slice(0, 10));
   }
   private saveOutbox(s: OutboxState) { this.setMeta('outbox', b64(this.keyed().vault.seal(s, 'outbox'))); }
-  private sendingOn() { if (this.env.ENABLE_SENDING !== 'yes') throw new Error('sending is turned off on this server'); }
+  /** This number's switch as stored: null until the person touches it (see sendingAllowed). */
+  sendingSwitch(): string | null { return this.meta('sending'); }
+  /** Flip it. Called from the signed-in page only. Turning it off also drops drafts still waiting. */
+  setSending(on: boolean) {
+    this.setMeta('sending', on ? 'on' : 'off');
+    if (!on) this.saveOutbox({ ...this.outbox(), drafts: [] });
+  }
+  private sendingOn(slot: number) {
+    if (this.env.ENABLE_SENDING !== 'yes') throw new Error('sending is turned off on this server');
+    if (!sendingAllowed(this.sendingSwitch(), slot)) throw new Error('sending is turned off for this number. Only the user can turn it on, signed in on the page of this server');
+  }
 
   /** Store a draft for a chat that already exists here. Sends nothing. */
-  draftMessage(jid: string, text: string): { ok: true; draft: Draft } | { ok: false; error: string } {
+  draftMessage(jid: string, text: string, slot: number): { ok: true; draft: Draft } | { ok: false; error: string } {
     try {
-      this.sendingOn();
+      this.sendingOn(slot);
       const chat = this.store.listChats(jid, 1_000).find((c) => c.jid === jid);
       if (!chat) throw new Error('there is no conversation with that chat yet, and this server never starts new ones');
       const draft: Draft = { id: crypto.randomUUID().slice(0, 8), jid, name: chat.name, text, at: Date.now() };
@@ -632,11 +642,11 @@ export class WhatsAppStore extends DurableObject<Env> {
    * Send one draft, at most once. It is taken out of the outbox before anything is awaited, so two calls can't both
    * send it; it goes back only if the connection failed before WhatsApp was handed anything.
    */
-  async sendDraft(q: { id: string; chat: string; text: string }): Promise<{ ok: true; name: string; confirmed: boolean } | { ok: false; error: string; unsure?: boolean }> {
+  async sendDraft(q: { id: string; chat: string; text: string }, slot: number): Promise<{ ok: true; name: string; confirmed: boolean } | { ok: false; error: string; unsure?: boolean }> {
     let handed = false;
     let draft: Draft | null = null;
     try {
-      this.sendingOn();
+      this.sendingOn(slot);
       const t = takeDraft(this.outbox(), q);
       draft = t.draft;
       this.saveOutbox(t.state);

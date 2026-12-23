@@ -341,7 +341,7 @@ Lost that file, or deploying from a new machine? `CLOUDFLARE_API_TOKEN=... node 
 - **Offer an opt-in background sync.** Today nothing can decrypt when nobody is signed in, so there is no scheduled pull. A "keep syncing" setting could store the data key wrapped by a server secret. That is a weaker mode and should be labeled as one. Don't make it the default.
 - **Add a way to change the password.** `rewrap` in `vault.ts` does the cryptography, and `replaceAccount` in the Durable Object stores the result. Nothing calls them yet.
 - **Other ways to fill in names.** Anything that can produce `{ jid, name }` rows can call `store.setCustomNames`. A CSV upload, a CardDAV pull or a scheduled job would all work. The agent route exists so the server needs no credentials for any of them.
-- **Sending messages.** Added in this fork, off unless `ENABLE_SENDING` is `yes`. The rules are in `src/outbox.ts`: text only, existing chats only, the send must repeat the draft exactly, each draft works once and expires in 30 minutes, 20 a day. The server cannot see whether the person really approved: that depends on the assistant and on the app's own permission prompt for `send_draft`.
+- **Sending messages.** Added in this fork, off unless `ENABLE_SENDING` is `yes`. Each number also has its own switch on the signed-in page: the first starts on, any other starts off, and no tool can change it. The rules are in `src/outbox.ts`: text only, existing chats only, the send must repeat the draft exactly, each draft works once and expires in 30 minutes, 20 a day. The server cannot see whether the person really approved: that depends on the assistant and on the app's own permission prompt for `send_draft`.
 
 ## Debugging
 

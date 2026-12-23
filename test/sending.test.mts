@@ -42,7 +42,15 @@ ack = undefined; d = await draft(); assert.match(await send(d), /not confirmed i
 throwOnSend = true; d = await draft(); assert.match(await send(d), /may or may not have been sent/); const n = sent.length; assert.match(await send(d), /Not sent/); assert.equal(sent.length, n); throwOnSend = false;
 assert.match(await call('draft_message', { chat: 'two', text: 'x' }), /matches several/);
 assert.match(await call('draft_message', { chat: '999@s.whatsapp.net', text: 'x' }), /never starts new ones/);
+d = await draft(); o.setSending(false);
+const before = sent.length;
+assert.match(await send(d), /turned off for this number/); assert.match(await call('draft_message', { chat: 'Ana', text: 'x' }), /turned off for this number/);
+o.setSending(true); assert.match(await send(d), /no such draft/, 'turning it off drops waiting drafts'); assert.equal(sent.length, before);
+meta.delete('sending');
+assert.equal(o.draftMessage(JID, 'x', 1).ok, true, 'the first number starts on'); assert.equal(o.draftMessage(JID, 'x', 2).ok, false, 'any other starts off');
+assert.equal((await o.sendDraft({ id: 'a', chat: JID, text: 'x' }, 2)).ok, false);
+assert.ok(!(await rpc('tools/list')).tools.some((t: any) => /sending|switch/.test(t.name)), 'no tool flips the switch');
 env.ENABLE_SENDING = undefined; o.env = {};
 assert.ok(!(await rpc('tools/list')).tools.some((t: any) => /send|draft/.test(t.name)), 'off by default');
-assert.equal(o.draftMessage(JID, 'x').ok, false); assert.equal((await o.sendDraft({ id: 'a', chat: JID, text: 'x' })).ok, false);
+assert.equal(o.draftMessage(JID, 'x', 1).ok, false); assert.equal((await o.sendDraft({ id: 'a', chat: JID, text: 'x' }, 1)).ok, false);
 console.log('ok   drafting and sending');

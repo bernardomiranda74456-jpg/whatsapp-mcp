@@ -12,7 +12,8 @@ import type { OAuthHelpers } from '@cloudflare/workers-oauth-provider';
 import { WhatsAppStore } from './whatsapp-do.js';
 import { handleMcp } from './mcp.js';
 import { addNumber, removeNumber } from './numbers.js';
-import { ext, maxNumbers } from './extension.js';
+import { ext, maxNumbers, setExtension } from './extension.js';
+import { sendingAllowed } from './outbox.js';
 import { consentPage, loginPage, messagePage, pairPage } from './pages.js';
 import { completeOauth, dashboardExtra, eraseAccount, html, proceed } from './account.js';
 import { notify, type NotifyEnv } from './notify.js';
@@ -30,6 +31,9 @@ import {
 } from './auth.js';
 
 export { WhatsAppStore };
+
+// this copy: one person, up to five numbers of their own, each linked and stored separately
+setExtension({ maxNumbers: 5 });
 export { Registry } from './registry.js';
 
 export interface Env extends AuthEnv, NotifyEnv {
@@ -137,7 +141,7 @@ const ownerHandler = {
           // right after a deploy an object can still run the previous code, without cardInfo: then just linked or not
           const s = await unlockedNumber(env, who, n.slot).catch(() => null);
           const card = s ? await s.cardInfo().catch(async () => ({ paired: await s.isPaired().catch(() => false) })) : { paired: false };
-          out.push({ ...n, ...card });
+          out.push({ ...n, ...card, ...(env.ENABLE_SENDING === 'yes' ? { sending: sendingAllowed((card as { sendingSwitch?: string | null }).sendingSwitch, n.slot) } : {}) });
         }
         return json({ numbers: out, max: maxNumbers() });
       }
@@ -192,6 +196,14 @@ const ownerHandler = {
       if (path === '/pair/status') return json(await wa.pairStatus());
       if (path === '/pair/start' && request.method === 'POST') {
         if (!(await wa.isPaired())) await wa.startPairing();
+        return json({ ok: true });
+      }
+      // may this number send? Only here, behind the password: an agent has no tool for it
+      if (path === '/pair/sending' && request.method === 'POST') {
+        const { on } = (await request.json().catch(() => ({}))) as { on?: unknown };
+        if (typeof on !== 'boolean') return json({ error: 'on must be true or false' }, 400);
+        if (env.ENABLE_SENDING !== 'yes') return json({ error: 'sending is turned off on this server' }, 400);
+        await wa.setSending(on);
         return json({ ok: true });
       }
       if (path === '/pair/relink' && request.method === 'POST') {

@@ -303,7 +303,7 @@ function dashboard(r) {
   var box = boxSection(BOX);
   if (box) app.appendChild(box);
   if (r.max > 1 && r.numbers.length < r.max) app.appendChild(addButton());
-  if (r.max > 1) app.appendChild(h('p', { cls: 'muted hint', text: 'Your agent can do all of this too. Ask it to add, link, rename or remove a number.' }));
+  if (r.max > 1) app.appendChild(h('p', { cls: 'muted hint', text: 'Your agent can also add, link, rename or remove a number. Only you can turn sending on or off, here.' }));
   app.appendChild(agentsSection());
   var email = h('section', { cls: 'section', id: 'emailbox' }); app.appendChild(email); showEmail();
   var pairs = h('section', { cls: 'section', id: 'pairsbox' }); app.appendChild(pairs); showPairs();
@@ -390,6 +390,14 @@ function card(n) {
     if (typeof n.meter === 'number') body.appendChild(h('div', { cls: 'meter' }, [h('i', { style: 'width:' + Math.max(1, Math.min(100, n.meter)) + '%' })]));
     notes(n, body);
     if (n.full) body.appendChild(h('p', { cls: 'muted', text: n.fullReason || 'This number has stopped adding new messages.' }));
+    if (typeof n.sending === 'boolean') {
+      body.appendChild(h('p', { cls: 'muted', text: n.sending ? 'Sending: on. Your agent can send messages you approve.' : 'Sending: off. Your agent can only read.' }));
+      act(n.sending ? 'Turn sending off' : 'Turn sending on', function () {
+        var go = function () { return post('/pair/sending' + (n.slot > 1 ? '?n=' + n.slot : ''), { on: !n.sending }); };
+        if (n.sending) { hold(); go().then(release, release); }
+        else confirmIn('Let your agent send messages from this number?', 'Turn on', go);
+      });
+    }
     act('Rename', rename);
     act('Unlink', function () { confirmIn('Unlink this phone? Its messages stay here.', 'Unlink', function () { return post('/pair/relink' + (n.slot > 1 ? '?n=' + n.slot : '')); }); }, 'danger');
   } else {
