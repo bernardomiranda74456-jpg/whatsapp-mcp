@@ -16,6 +16,7 @@ import { ext, maxNumbers, setExtension } from './extension.js';
 import { sendingAllowed } from './outbox.js';
 import { linkCode, linkPassword, linkStart, linkStatus, unlink as unlinkTelegram } from './telegram.js';
 import { telegramPage } from './telegram-page.js';
+import { MAX_IMAGE_BYTES } from './media-out.js';
 import { consentPage, loginPage, messagePage, pairPage } from './pages.js';
 import { completeOauth, dashboardExtra, eraseAccount, html, proceed } from './account.js';
 import { notify, type NotifyEnv } from './notify.js';
@@ -28,7 +29,7 @@ import { privacyPage } from './privacy.js';
 import { tosPage } from './tos.js';
 import {
   accountStub, isSetUp, isSingleUser, mintSession, NOT_SET_UP, OWNER, PAGE_SECONDS, peekPending, readSession, sessionCookie, SESSION_COOKIE,
-  unlockedNumber, readMediaLink, signIn, startSignIn,
+  unlockedNumber, readMediaLink, readUploadLink, dropUploadLink, signIn, startSignIn,
   type AuthEnv,
 } from './auth.js';
 
@@ -277,6 +278,34 @@ const ownerHandler = {
         'content-security-policy': "sandbox; default-src 'none'; img-src 'self'; media-src 'self'", 'x-content-type-options': 'nosniff',
         'referrer-policy': 'no-referrer',
       } });
+    }
+
+    // The image for one draft, from a link draft_message handed an agent. The link takes that one upload and nothing else.
+    if (path.startsWith('/upload/') && (request.method === 'PUT' || request.method === 'POST')) {
+      const token = path.slice('/upload/'.length);
+      const link = await readUploadLink(env, token);
+      if (!link) return json({ error: 'This upload link has expired or was already used. Draft the message again.' }, 404);
+      const tooLarge = () => json({ error: `The image is larger than ${MAX_IMAGE_BYTES / 1024} KB. Make it smaller and upload again.` }, 413);
+      if (Number(request.headers.get('content-length') ?? 0) > MAX_IMAGE_BYTES) return tooLarge();
+      // read no more than an image may be, whatever the request says about its own length
+      const parts: Uint8Array[] = [];
+      let size = 0;
+      const reader = request.body?.getReader();
+      for (;;) {
+        const { done, value } = reader ? await reader.read() : { done: true as const, value: undefined };
+        if (done || !value) break;
+        size += value.length;
+        if (size > MAX_IMAGE_BYTES) { await reader!.cancel().catch(() => {}); return tooLarge(); }
+        parts.push(value);
+      }
+      const bytes = new Uint8Array(size);
+      let at = 0;
+      for (const p of parts) { bytes.set(p, at); at += p.length; }
+      const r = await (await unlockedNumber(env, link.who, link.slot)).attachDraftImage(link.draft, bytes, link.slot, request.headers.get('x-thumbnail') ?? undefined);
+      if (!r.ok) return json({ error: `${r.error}.` }, 400); // the link stays good, so a smaller or different file can be tried
+      await dropUploadLink(env, token);
+      console.log(JSON.stringify({ upload: 'image', kb: Math.ceil(r.size / 1024) })); // that one came, never what it shows
+      return json({ ok: true, sha256: r.sha256, mime: r.mime, width: r.width, height: r.height, bytes: r.size });
     }
 
     if (path === '/debug') {

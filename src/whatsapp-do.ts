@@ -14,7 +14,7 @@
 import { WriteTally, countingSql } from './write-tally.js';
 import { liveIntervals } from './polyfills.js';
 import { DurableObject } from 'cloudflare:workers';
-import { makeWASocket, DisconnectReason, generateMessageIDV2, proto } from '@whiskeysockets/baileys';
+import { makeWASocket, DisconnectReason, generateMessageIDV2, generateWAMessageFromContent, proto } from '@whiskeysockets/baileys';
 import type { WASocket } from '@whiskeysockets/baileys';
 import qrcode from 'qrcode-generator';
 import { sqliteAuthState } from './auth-state.js';
@@ -24,7 +24,8 @@ import { downloadMedia } from './media.js';
 import { MAX_AUDIO_BYTES, transcribe } from './transcribe.js';
 import { Vault } from './vault.js';
 import type { TgState } from './telegram-client.js';
-import { addDraft, emptyOutbox, sendingAllowed, takeDraft, tidy, type Draft, type OutboxState } from './outbox.js';
+import { encryptMedia, MAX_IMAGE_BYTES, MAX_THUMB_BYTES, sha256, sniffImage, uploadEncrypted } from './media-out.js';
+import { addDraft, attachImage, emptyOutbox, sendingAllowed, takeDraft, tidy, type Draft, type OutboxState } from './outbox.js';
 import { VERSION_REFUSED, useLiveVersion, waVersion } from './wa-version.js';
 import { FAILURE_HINT, RETRY_MS, pullFailed, type PullFailure } from './pull-outcome.js';
 import type { AccountRecord } from './vault.js';
@@ -75,6 +76,8 @@ const MAX_LOCK_MS = 60 * 60_000;
 const b64 = (b: ArrayBuffer) => Buffer.from(b).toString('base64');
 
 export interface Unlocked { dek: string; vault: Vault; auth: ReturnType<typeof sqliteAuthState>; store: Store }
+
+const IMAGE_KEY = 'outbox-image:';
 
 /** A number's label: short, one line, no markup. */
 const cleanLabel = (s: string) => String(s ?? '').replace(/[<>"'`\u0000-\u001f]/g, '').trim().slice(0, 40);
@@ -617,14 +620,25 @@ export class WhatsAppStore extends DurableObject<Env> {
 
   // ---------- sending (see outbox.ts; off unless ENABLE_SENDING is "yes") ----------
 
+  // the image a draft carries, sealed, under this key and the draft's id
+
   private justSent = new Map<string, proto.IMessage>();
 
   private outbox(): OutboxState {
     const raw = this.meta('outbox');
     const s = raw ? this.keyed().vault.open<OutboxState>(Buffer.from(raw, 'base64'), 'outbox') : emptyOutbox();
-    return tidy(s, Date.now(), new Date().toISOString().slice(0, 10));
+    const now = tidy(s, Date.now(), new Date().toISOString().slice(0, 10));
+    // a draft that expired takes its image along right away, not at the next save
+    for (const d of s.drafts) if (d.image && !now.drafts.some((x) => x.id === d.id) && this.meta(IMAGE_KEY + d.id)) this.setMeta(IMAGE_KEY + d.id, '');
+    return now;
   }
-  private saveOutbox(s: OutboxState) { this.setMeta('outbox', b64(this.keyed().vault.seal(s, 'outbox'))); }
+  private saveOutbox(s: OutboxState) {
+    // an image lives only as long as its draft: whatever draft is gone (sent, expired, dropped) takes its image along
+    const raw = this.meta('outbox');
+    const before = raw ? this.keyed().vault.open<OutboxState>(Buffer.from(raw, 'base64'), 'outbox').drafts : [];
+    for (const d of before) if (d.image && !s.drafts.some((x) => x.id === d.id)) this.setMeta(IMAGE_KEY + d.id, '');
+    this.setMeta('outbox', b64(this.keyed().vault.seal(s, 'outbox')));
+  }
   /** This number's switch as stored: null until the person touches it (see sendingAllowed). */
   sendingSwitch(): string | null { return this.meta('sending'); }
   /** Flip it. Called from the signed-in page only. Turning it off also drops drafts still waiting. */
@@ -638,14 +652,35 @@ export class WhatsAppStore extends DurableObject<Env> {
   }
 
   /** Store a draft for a chat that already exists here. Sends nothing. */
-  draftMessage(jid: string, text: string, slot: number): { ok: true; draft: Draft } | { ok: false; error: string } {
+  draftMessage(jid: string, text: string, slot: number, withImage = false): { ok: true; draft: Draft } | { ok: false; error: string } {
     try {
       this.sendingOn(slot);
       const chat = this.store.listChats(jid, 1_000).find((c) => c.jid === jid);
       if (!chat) throw new Error('there is no conversation with that chat yet, and this server never starts new ones');
-      const draft: Draft = { id: crypto.randomUUID().slice(0, 8), jid, name: chat.name, text, at: Date.now() };
+      const draft: Draft = { id: crypto.randomUUID().slice(0, 8), jid, name: chat.name, text, at: Date.now(), ...(withImage ? { image: {} } : {}) };
       this.saveOutbox(addDraft(this.outbox(), draft));
       return { ok: true, draft };
+    } catch (e: any) { return { ok: false, error: e?.message ?? 'unknown error' }; }
+  }
+
+  /**
+   * Keep the image for a draft, sealed, until the draft is sent or gone. Checked by its own bytes: a JPEG or PNG of
+   * a bounded size. Returns its fingerprint, which the send has to repeat.
+   */
+  attachDraftImage(id: string, bytes: Uint8Array, slot: number, thumb?: string): { ok: true; sha256: string; mime: string; width: number; height: number; size: number } | { ok: false; error: string } {
+    try {
+      this.sendingOn(slot);
+      if (!bytes.length) throw new Error('the upload is empty');
+      if (bytes.length > MAX_IMAGE_BYTES) throw new Error(`the image is larger than ${MAX_IMAGE_BYTES / 1024} KB. Make it smaller (about 1600 pixels on the long side, JPEG) and upload again`);
+      const info = sniffImage(bytes);
+      if (!info) throw new Error('that file is not a JPEG or PNG image');
+      const t = thumb ? Buffer.from(thumb, 'base64') : null;
+      const small = t && t.length <= MAX_THUMB_BYTES && sniffImage(t)?.mime === 'image/jpeg' ? t.toString('base64') : undefined;
+      const sha = sha256(bytes).toString('hex');
+      const next = attachImage(this.outbox(), id, { sha, mime: info.mime, size: bytes.length, width: info.width, height: info.height, ...(small ? { thumb: small } : {}) });
+      this.setMeta(IMAGE_KEY + id, this.keyed().vault.sealRaw(bytes, 'outbox-image').toString('base64'));
+      this.saveOutbox(next);
+      return { ok: true, sha256: sha, mime: info.mime, width: info.width, height: info.height, size: bytes.length };
     } catch (e: any) { return { ok: false, error: e?.message ?? 'unknown error' }; }
   }
 
@@ -653,17 +688,43 @@ export class WhatsAppStore extends DurableObject<Env> {
    * Send one draft, at most once. It is taken out of the outbox before anything is awaited, so two calls can't both
    * send it; it goes back only if the connection failed before WhatsApp was handed anything.
    */
-  async sendDraft(q: { id: string; chat: string; text: string }, slot: number): Promise<{ ok: true; name: string; confirmed: boolean } | { ok: false; error: string; unsure?: boolean }> {
+  async sendDraft(q: { id: string; chat: string; text: string; imageSha?: string }, slot: number): Promise<{ ok: true; name: string; confirmed: boolean } | { ok: false; error: string; unsure?: boolean }> {
     let handed = false;
     let draft: Draft | null = null;
+    let pictureSealed: string | null = null;
     try {
       this.sendingOn(slot);
       const t = takeDraft(this.outbox(), q);
       draft = t.draft;
+      // read the image before the draft leaves the outbox, since saving the outbox without the draft erases it
+      pictureSealed = draft.image ? this.meta(IMAGE_KEY + draft.id) : null;
+      if (draft.image && !pictureSealed) { draft = null; throw new Error('the image for this draft is gone. Draft it again'); }
+      const picture = pictureSealed ? this.keyed().vault.openRaw(Buffer.from(pictureSealed, 'base64'), 'outbox-image') : null;
       this.saveOutbox(t.state);
-      const { jid, text, name } = draft;
+      const { jid, text, name, image } = draft;
       return await this.withSocket(async (sock) => {
         const messageId = generateMessageIDV2(sock.user?.id);
+        if (picture && image) {
+          // encrypt and upload first: if that fails nothing was sent, and the draft (with its image) goes back
+          const e = await encryptMedia(picture);
+          const up = await uploadEncrypted(await sock.refreshMediaConn(false), e);
+          const content: proto.IMessage = { imageMessage: {
+            url: up.url, directPath: up.directPath, mediaKey: e.mediaKey, fileEncSha256: e.fileEncSha256, fileSha256: e.fileSha256,
+            fileLength: e.fileLength, mimetype: image.mime, width: image.width, height: image.height, mediaKeyTimestamp: Math.floor(Date.now() / 1000),
+            ...(text ? { caption: text } : {}), ...(image.thumb ? { jpegThumbnail: Buffer.from(image.thumb, 'base64') } : {}),
+          } };
+          const full = generateWAMessageFromContent(jid, content, { userJid: sock.user!.id, messageId });
+          this.justSent.set(messageId, full.message!);
+          if (this.justSent.size > 20) this.justSent.delete(this.justSent.keys().next().value!);
+          const ack = (sock.waitForMessage(messageId, 20_000) as Promise<any>).catch(() => undefined);
+          handed = true;
+          await sock.relayMessage(jid, full.message!, { messageId });
+          try { await sock.upsertMessage(full, 'append'); } catch { /* it went out; only this server's own copy of the chat lacks it */ }
+          const a = await ack;
+          if (a?.attrs?.error) return { ok: false as const, error: `WhatsApp refused it (code ${a.attrs.error})` };
+          await new Promise((r) => setTimeout(r, 3_000));
+          return { ok: true as const, name, confirmed: Boolean(a) };
+        }
         this.justSent.set(messageId, { conversation: text });
         if (this.justSent.size > 20) this.justSent.delete(this.justSent.keys().next().value!);
         // listen before sending, so a quick answer isn't missed
@@ -679,6 +740,7 @@ export class WhatsAppStore extends DurableObject<Env> {
       if (draft && !handed) {
         const s = this.outbox();
         this.saveOutbox({ ...s, drafts: [...s.drafts, draft], sent: Math.max(0, s.sent - 1) });
+        if (pictureSealed) this.setMeta(IMAGE_KEY + draft.id, pictureSealed); // taking the draft out erased its image; it comes back with the draft
       }
       return { ok: false, error: e?.message ?? 'unknown error', ...(handed ? { unsure: true } : {}) };
     }

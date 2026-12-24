@@ -2,9 +2,12 @@
  * Sending, in two steps: a draft that is only stored, then a send that has to repeat the draft exactly.
  *
  * Off unless the ENABLE_SENDING var is "yes", and then only for numbers whose own switch is on (sendingAllowed). The rules live here, apart from WhatsApp, so they can be tested:
- * a draft works once, expires, only goes to a chat that already exists, and there is a daily limit.
+ * a draft works once, expires, only goes to a chat that already exists, and there is a daily limit. A draft can carry
+ * one image, uploaded once after the draft is made, and then the send has to name that same image.
  */
-export interface Draft { id: string; jid: string; name: string; text: string; at: number }
+/** An image a draft carries. `sha` is set once its bytes have been uploaded; until then the draft cannot be sent. */
+export interface DraftImage { sha?: string; mime?: string; size?: number; width?: number; height?: number; thumb?: string }
+export interface Draft { id: string; jid: string; name: string; text: string; at: number; image?: DraftImage }
 export interface OutboxState { drafts: Draft[]; day: string; sent: number }
 
 export const DRAFT_TTL_MS = 30 * 60_000;
@@ -26,17 +29,31 @@ export function tidy(s: OutboxState, now: number, day: string): OutboxState {
 
 export function addDraft(s: OutboxState, d: Draft): OutboxState {
   if (!sendable(d.jid)) throw new Error('that chat cannot be written to');
-  if (!d.text.trim()) throw new Error('the message is empty');
+  if (!d.text.trim() && !d.image) throw new Error('the message is empty');
   if (d.text.length > MAX_TEXT) throw new Error(`the message is longer than ${MAX_TEXT} characters`);
   return { ...s, drafts: [...s.drafts, d].slice(-MAX_DRAFTS) };
 }
 
 /** Take a draft out to send it. Throws, changing nothing, unless recipient and text are exactly the draft's. */
-export function takeDraft(s: OutboxState, q: { id: string; chat: string; text: string }): { state: OutboxState; draft: Draft } {
+/** Record the image uploaded for a draft. Once only: a second upload to the same draft is refused. */
+export function attachImage(s: OutboxState, id: string, image: Required<Pick<DraftImage, 'sha' | 'mime' | 'size' | 'width' | 'height'>> & { thumb?: string }): OutboxState {
+  const draft = s.drafts.find((d) => d.id === id);
+  if (!draft) throw new Error('there is no such draft: it expired or was sent');
+  if (!draft.image) throw new Error('that draft was made without an image');
+  if (draft.image.sha) throw new Error('that draft already has its image. Draft again to use another one');
+  return { ...s, drafts: s.drafts.map((d) => (d.id === id ? { ...d, image } : d)) };
+}
+
+export function takeDraft(s: OutboxState, q: { id: string; chat: string; text: string; imageSha?: string }): { state: OutboxState; draft: Draft } {
   const draft = s.drafts.find((d) => d.id === q.id);
   if (!draft) throw new Error('there is no such draft: it was already sent, or it expired after 30 minutes. Draft it again and ask the user again');
   if (draft.jid !== q.chat) throw new Error('the recipient is not the one in the draft');
   if (draft.text !== q.text) throw new Error('the text is not exactly the draft. Draft the new text and ask the user again');
+  if (draft.image) {
+    if (!draft.image.sha) throw new Error('the image for this draft has not been uploaded yet');
+    if (!q.imageSha) throw new Error('this draft carries an image: pass its sha256, after the user has seen that image');
+    if (q.imageSha.toLowerCase() !== draft.image.sha) throw new Error('the image is not the one uploaded for this draft');
+  } else if (q.imageSha) throw new Error('this draft has no image');
   if (s.sent >= DAILY_LIMIT) throw new Error(`the limit of ${DAILY_LIMIT} messages a day is reached`);
   return { state: { ...s, drafts: s.drafts.filter((d) => d.id !== q.id), sent: s.sent + 1 }, draft };
 }

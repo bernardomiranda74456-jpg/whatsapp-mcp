@@ -167,6 +167,26 @@ export async function readMediaLink(env: AuthEnv, token: string): Promise<{ who:
   return dek ? { who: { userId: u, dek }, chat: c, id: i, slot: n ?? 1 } : null;
 }
 
+// ---------- a link that takes one upload ----------
+
+const UPLOAD_KEY = 'upload:';
+export const UPLOAD_LINK_SECONDS = 10 * 60;
+
+/** A link that accepts the image for one draft, for a few minutes, and gives access to nothing. */
+export async function mintUploadLink(env: AuthEnv, who: Identity, draft: string, slot = 1): Promise<string> {
+  const { token, id: tid } = newToken();
+  await env.OAUTH_KV.put(UPLOAD_KEY + tid, JSON.stringify({ u: who.userId, k: wrapForToken(token, who.dek), d: draft, n: slot }), { expirationTtl: UPLOAD_LINK_SECONDS });
+  return token;
+}
+export async function readUploadLink(env: AuthEnv, token: string): Promise<{ who: Identity; draft: string; slot: number } | null> {
+  const raw = await env.OAUTH_KV.get(UPLOAD_KEY + tokenId(token));
+  if (!raw) return null;
+  const { u, k, d, n } = JSON.parse(raw) as { u: string; k: string; d: string; n?: number };
+  const dek = unwrapForToken(token, k);
+  return dek ? { who: { userId: u, dek }, draft: d, slot: n ?? 1 } : null;
+}
+export const dropUploadLink = (env: AuthEnv, token: string) => env.OAUTH_KV.delete(UPLOAD_KEY + tokenId(token));
+
 // ---------- the browser ----------
 
 export const SESSION_COOKIE = 'wa_session';

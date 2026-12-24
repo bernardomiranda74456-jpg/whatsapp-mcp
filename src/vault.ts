@@ -134,6 +134,9 @@ export class Vault {
   open<T = any>(blob: ArrayBuffer | Uint8Array, aad: string): T {
     return JSON.parse(openBytes(this.enc, toBuf(blob), aad).toString('utf8'));
   }
+  /** The same for bytes that are not JSON (a file). */
+  sealRaw(bytes: Uint8Array, aad: string): Buffer { return sealBytes(this.enc, Buffer.from(bytes), aad); }
+  openRaw(blob: Uint8Array, aad: string): Buffer { return openBytes(this.enc, Buffer.from(blob), aad); }
 
   /**
    * Where a search word goes in a block's Bloom filter: `k` bit positions out of `bits`, from a keyed hash, so
