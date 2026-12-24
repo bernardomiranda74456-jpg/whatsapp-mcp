@@ -19,7 +19,9 @@ const history: Record<string, any[]> = {
   '-33': [{ id: 5, date: NOW - 5000, message: 'velha', out: false, sender: user(12, 'Bruno') }],
 };
 const dlg = (entity: any, id: string, unread = 0) => ({ entity, unreadCount: unread, message: history[id][0], date: history[id][0].date, dialog: {} });
+history['777000'] = [{ id: 70, date: NOW - 1, message: 'Login code: 12345', out: false, sender: user(777000, 'Telegram') }];
 const DIALOGS = [
+  dlg(user(777000, 'Telegram'), '777000', 1),
   dlg(user(11, 'Ana', { lastName: 'Souza', username: 'anas' }), '11', 2),
   dlg({ className: 'Channel', id: 55, accessHash: 5, title: 'Time Supply', megagroup: true }, '-10055', 1),
   dlg({ className: 'Channel', id: 900, accessHash: 6, title: 'Noticias' }, '-100900', 40),
@@ -81,6 +83,17 @@ assert.equal(media.content[1].type, 'audio'); assert.equal((media.content[1] as 
 assert.equal((await T.getMedia(ctx(), { chat: '11', message_id: 2 })).isError, true);
 const heard = await T.transcribeAudio(ctx(), { run: async () => ({ text: ' ola ' }) } as any, '@cf/openai/whisper', { chat: '11', message_ids: [3, 2] });
 assert.match(heard, /^3: ola\n\n2: could not transcribe \(that message is not a voice note/);
+
+// Telegram's service chat, where login codes arrive, is never listed, read, searched or reported
+for (const out of [list, wn, await T.listChats(ctx(), f, { limit: 30, query: 'telegram' }), await T.whatsNew(ctx(), f, { since: 0, perChat: 5, maxChats: 50, channels: true, now: NOW })]) assert.ok(!/777000|Login code/.test(out));
+for (const ref of ['777000', 'Telegram', 'telegram']) assert.match(await T.getMessages(ctx(), f, { chat: ref, limit: 5 }), /never read by this server/);
+assert.equal((await T.getMedia(ctx(), { chat: '777000', message_id: 70 })).isError, true);
+const realSearch = client.getMessages;
+client.getMessages = async (peer: any, o: any) => (peer ? realSearch(peer, o) : [{ ...history['777000'][0], chat: user(777000, 'Telegram'), chatId: 777000 }, { ...history['11'][1], chat: user(11, 'Ana', { lastName: 'Souza' }) }]);
+const found = await T.searchMessages(ctx(), f, { query: 'code', limit: 10 });
+assert.ok(!/Login code/.test(found)); assert.match(found, /1 matches/);
+client.getMessages = realSearch;
+assert.ok(!calls.some((c) => c[0] === 'messages' && c[1] === '777000'), 'its history is never even requested');
 
 // errors people can act on
 assert.match(T.explain({ errorMessage: 'FLOOD_WAIT_125' }), /wait 3 minute/); assert.match(T.explain({ errorMessage: 'PHONE_CODE_INVALID' }), /not right/);

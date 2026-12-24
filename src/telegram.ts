@@ -161,9 +161,17 @@ const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').t
 
 export type Resolved = { id: string; peer: Peer } | { error: string };
 
+/**
+ * Telegram's own service chat. It is where login codes arrive, and a code plus this connection is most of the way
+ * into the account, so nothing here reads it: not for a person asking, not for a scheduled run.
+ */
+export const SERVICE_CHAT = '777000';
+const SERVICE_NOTE = "Telegram's own service chat (login codes and sign-in alerts) is never read by this server. The user reads it in the Telegram app.";
+
 /** A chat by its id, its @username, or a name that matches exactly one chat. Looks at recent chats again if it must. */
 export async function resolveChat(ctx: Ctx, ref: string): Promise<Resolved> {
   const want = ref.trim();
+  if (want === SERVICE_CHAT) return { error: SERVICE_NOTE };
   const find = (): Resolved | null => {
     if (/^-?\d+$/.test(want)) return ctx.peers[want] ? { id: want, peer: ctx.peers[want] } : null;
     const all = Object.entries(ctx.peers);
@@ -183,6 +191,7 @@ export async function resolveChat(ctx: Ctx, ref: string): Promise<Resolved> {
     ctx.remember((await ctx.tg.dialogs(ctx.client, DIALOG_SCAN)).peers);
     r = find();
   }
+  if (r && 'id' in r && r.id === SERVICE_CHAT) return { error: SERVICE_NOTE };
   return r ?? { error: `No chat matches "${ref}" among the ${DIALOG_SCAN} most recent. telegram_list_chats shows them with their ids.` };
 }
 
@@ -195,7 +204,7 @@ export async function listChats(ctx: Ctx, f: Fmt, o: { query?: string; limit: nu
   const { rows, peers } = await ctx.tg.dialogs(ctx.client, o.query || o.unread_only ? DIALOG_SCAN : Math.max(o.limit, 50));
   ctx.remember(peers);
   const q = o.query ? fold(o.query) : '';
-  const shown = rows.filter((r) => (!q || fold(r.name).includes(q)) && (!o.unread_only || r.unread > 0)).slice(0, o.limit);
+  const shown = rows.filter((r) => r.id !== SERVICE_CHAT && (!q || fold(r.name).includes(q)) && (!o.unread_only || r.unread > 0)).slice(0, o.limit);
   if (!shown.length) return q ? `No chat matches "${o.query}".` : 'No chats.';
   return shown.map((r) => `${r.name} [${typeWord(r)}]${r.unread ? ` | ${r.unread} unread` : ''}${r.muted ? ' | muted' : ''} | last ${r.last ? f.when(r.last) : 'never'} | ${r.id}`).join('\n');
 }
@@ -219,7 +228,7 @@ export async function searchMessages(ctx: Ctx, f: Fmt, o: { query: string; chat?
     peer = ctx.tg.inputPeer(c.id, c.peer);
     name = c.peer.n;
   }
-  const list = await ctx.client.getMessages(peer, { search: o.query, limit: o.limit });
+  const list = (await ctx.client.getMessages(peer, { search: o.query, limit: o.limit })).filter((m: any) => String(m?.chatId ?? m?.peerId?.userId ?? '') !== SERVICE_CHAT && ctx.tg.rowOf(m).chatId !== SERVICE_CHAT);
   if (!list.length) return `No matches for "${o.query}"${name ? ` in ${name}` : ''}.`;
   return `## ${o.query} (${list.length} matches${name ? ` in ${name}` : ''})\n${list.map(ctx.tg.rowOf).map((m) => line(f, m, !peer)).join('\n')}`;
 }
@@ -228,7 +237,7 @@ export async function searchMessages(ctx: Ctx, f: Fmt, o: { query: string; chat?
 export async function whatsNew(ctx: Ctx, f: Fmt, o: { since: number; perChat: number; maxChats: number; channels: boolean; now: number }): Promise<string> {
   const { rows, peers } = await ctx.tg.dialogs(ctx.client, 150);
   ctx.remember(peers);
-  const active = rows.filter((r) => r.last > o.since).sort((a, b) => b.last - a.last);
+  const active = rows.filter((r) => r.id !== SERVICE_CHAT && r.last > o.since).sort((a, b) => b.last - a.last);
   const wanted = active.filter((r) => o.channels || r.type !== 'channel');
   const skippedChannels = active.length - wanted.length;
   const shown = wanted.slice(0, o.maxChats);
