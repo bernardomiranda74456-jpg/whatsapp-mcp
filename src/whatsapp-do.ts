@@ -23,6 +23,7 @@ import type { MediaKind, MediaRef } from './store.js';
 import { downloadMedia } from './media.js';
 import { MAX_AUDIO_BYTES, transcribe } from './transcribe.js';
 import { Vault } from './vault.js';
+import type { TgState } from './telegram-client.js';
 import { addDraft, emptyOutbox, sendingAllowed, takeDraft, tidy, type Draft, type OutboxState } from './outbox.js';
 import { VERSION_REFUSED, useLiveVersion, waVersion } from './wa-version.js';
 import { FAILURE_HINT, RETRY_MS, pullFailed, type PullFailure } from './pull-outcome.js';
@@ -602,6 +603,16 @@ export class WhatsAppStore extends DurableObject<Env> {
     } finally {
       this.holds--;
     }
+  }
+
+  // ---------- Telegram (see telegram.ts): what is kept between calls, sealed like everything else ----------
+
+  tgLoad(): TgState | null {
+    const raw = this.meta('telegram');
+    return raw ? this.keyed().vault.open<TgState>(Buffer.from(raw, 'base64'), 'telegram') : null;
+  }
+  tgSave(state: TgState | null) {
+    this.setMeta('telegram', state ? b64(this.keyed().vault.seal(state, 'telegram')) : '');
   }
 
   // ---------- sending (see outbox.ts; off unless ENABLE_SENDING is "yes") ----------

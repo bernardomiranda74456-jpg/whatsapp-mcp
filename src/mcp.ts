@@ -11,6 +11,7 @@ import { addNumber, removeNumber } from './numbers.js';
 import { toJid } from './phone.js';
 import { FAILURE_HINT } from './pull-outcome.js';
 import { sendingAllowed } from './outbox.js';
+import { registerTelegramTools, TELEGRAM_TOOLS, telegramInstructions } from './telegram.js';
 
 const STALE_MS = 10 * 60_000;
 /** How long whats_new waits for WhatsApp before answering with what has arrived (other reads wait 20 seconds). */
@@ -59,7 +60,7 @@ function buildServer(wa: DurableObjectStub<WhatsAppStore>, env: Env, origin: str
   const multi = numbers.length > 1;
   let firstCallSeen = false;
   const account = (main as { id?: { toString(): string } }).id?.toString() ?? '';
-  const NUMBER_TOOLS_SKIP = new Set([...(ext().accountTools ?? []), 'whatsapp_numbers', 'add_whatsapp_number', 'link_whatsapp_number', 'rename_whatsapp_number', 'unlink_whatsapp_number', 'remove_whatsapp_number']);
+  const NUMBER_TOOLS_SKIP = new Set([...(ext().accountTools ?? []), ...TELEGRAM_TOOLS, 'whatsapp_numbers', 'add_whatsapp_number', 'link_whatsapp_number', 'rename_whatsapp_number', 'unlink_whatsapp_number', 'remove_whatsapp_number']);
   const pickNumber = (v?: string | number) => {
     if (v === undefined || v === '') return 1;
     const s = String(v).trim().toLowerCase();
@@ -82,6 +83,7 @@ function buildServer(wa: DurableObjectStub<WhatsAppStore>, env: Env, origin: str
         `${canTranscribe ? ' and transcribe_audio turns voice notes into text' : ''}. ${NAME_HINT}` +
         (multi ? ` This user has ${numbers.length} WhatsApp numbers (${numbers.map((n) => n.label).join(', ')}). Pass \`number\` to any tool to pick one; without it, tools use ${numbers[0].label}. whatsapp_numbers lists them.` : '') +
         (maxNumbers() > 1 ? ` The user can link up to ${maxNumbers()} WhatsApp numbers: whatsapp_numbers lists them, and add_whatsapp_number and link_whatsapp_number link another.` : '') +
+        telegramInstructions(canTranscribe) +
         (ext().instructions ? ` ${ext().instructions!(env)}` : ''),
       maxToolInputElements: 10_000,
     },
@@ -665,6 +667,8 @@ function buildServer(wa: DurableObjectStub<WhatsAppStore>, env: Env, origin: str
       },
     );
   }
+
+  registerTelegramTools(server as any, { wa: main, origin, f: { when }, ai: env.AI, model: env.TRANSCRIBE_MODEL });
 
   return server;
 }

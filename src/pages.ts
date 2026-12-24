@@ -217,7 +217,7 @@ function importScreen(s) {
 
 // someone who never finishes linking can still leave without asking anyone
 var BACK = '<div class="quiet"><a href="/">Back to your numbers</a></div>';
-var LEAVE = '<div class="quiet"><div class="row" id="relinkRow"><button class="text" id="erase" type="button">Delete my data</button><a href="/signout">Sign out</a></div></div>';
+var LEAVE = '<div class="quiet"><div class="row" id="relinkRow"><a href="/telegram">Telegram</a><button class="text" id="erase" type="button">Delete my data</button><a href="/signout">Sign out</a></div></div>';
 
 function wireErase() {
   if (!el('erase')) return; // a number linked from its card has a way back instead
@@ -308,7 +308,7 @@ function dashboard(r) {
   var email = h('section', { cls: 'section', id: 'emailbox' }); app.appendChild(email); showEmail();
   var pairs = h('section', { cls: 'section', id: 'pairsbox' }); app.appendChild(pairs); showPairs();
   app.appendChild(h('div', { cls: 'quiet' }, [h('div', { cls: 'row', id: 'relinkRow' }, [
-    h('button', { cls: 'text', id: 'erase', type: 'button', text: 'Delete everything' }), h('a', { href: '/signout', text: 'Sign out' })])]));
+    h('a', { href: '/telegram', text: 'Telegram' }), h('button', { cls: 'text', id: 'erase', type: 'button', text: 'Delete everything' }), h('a', { href: '/signout', text: 'Sign out' })])]));
   wireErase();
   clearTimeout(refreshTimer);
   var importing = r.numbers.some(function (n) { return n.running; });

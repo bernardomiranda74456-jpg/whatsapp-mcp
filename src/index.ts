@@ -14,6 +14,8 @@ import { handleMcp } from './mcp.js';
 import { addNumber, removeNumber } from './numbers.js';
 import { ext, maxNumbers, setExtension } from './extension.js';
 import { sendingAllowed } from './outbox.js';
+import { linkCode, linkPassword, linkStart, linkStatus, unlink as unlinkTelegram } from './telegram.js';
+import { telegramPage } from './telegram-page.js';
 import { consentPage, loginPage, messagePage, pairPage } from './pages.js';
 import { completeOauth, dashboardExtra, eraseAccount, html, proceed } from './account.js';
 import { notify, type NotifyEnv } from './notify.js';
@@ -101,6 +103,11 @@ const ownerHandler = {
     if (path === '/connect.txt') return new Response(connectText(url.origin), { headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=300' } });
     if (path === '/privacy') return html(privacyPage(env.OPERATOR_NAME, contact));
     if (path === '/tos') return html(tosPage(env.OPERATOR_NAME, contact));
+    // Linking a Telegram account (see telegram.ts): for whoever is signed in, like the dashboard.
+    if (path === '/telegram') {
+      const who = await readSession(env, cookieValue(request, SESSION_COOKIE));
+      return who ? html(telegramPage(await mintSession(env, who, PAGE_SECONDS))) : Response.redirect(`${url.origin}/setup`, 302);
+    }
     if (path === '/signout') return new Response(null, { status: 302, headers: { location: '/', 'set-cookie': sessionCookie('', 0) } });
 
     // An MCP client wants in: show who is asking, then send the person to sign in.
@@ -132,6 +139,25 @@ const ownerHandler = {
       if (!who) return json({ error: 'unauthorized' }, 401);
       const main = accountStub(env, who.userId);
 
+
+      // Telegram: one account, linked here with a code that Telegram sends to the person's own app
+      if (path.startsWith('/pair/telegram')) {
+        const tg = await unlockedNumber(env, who, 1);
+        const step = path.slice('/pair/telegram'.length);
+        if (step === '' && request.method === 'GET') return json(linkStatus(await tg.tgLoad()));
+        if (request.method !== 'POST') return json({ error: 'not found' }, 404);
+        const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+        try {
+          if (step === '/start') return json(await linkStart(tg, body));
+          if (step === '/code') return json(await linkCode(tg, body.code));
+          if (step === '/password') return json(await linkPassword(tg, body.password));
+          if (step === '/unlink') { await unlinkTelegram(tg); return json({ status: linkStatus(null) }); }
+        } catch (e: any) {
+          console.error(JSON.stringify({ telegram: step, error: String(e?.message ?? e).slice(0, 200) })); // which step failed, never what was typed
+          return json({ error: 'Something went wrong on this server. Try again.' }, 500);
+        }
+        return json({ error: 'not found' }, 404);
+      }
 
       // a person's numbers: list, add, rename, remove (see "more than one WhatsApp number" in whatsapp-do.ts)
       if (path === '/pair/numbers' && request.method === 'GET') {
@@ -211,6 +237,8 @@ const ownerHandler = {
         return json({ ok: true });
       }
       if (path === '/pair/delete' && request.method === 'POST') {
+        // end the Telegram session on Telegram's side too, while its key can still be read
+        await unlockedNumber(env, who, 1).then(unlinkTelegram).catch(() => {});
         try { await eraseAccount(env, who.userId, who.dek); } catch (e: any) { return json({ error: String(e?.message ?? e) }, 502); }
         return json({ ok: true }, 200);
       }
