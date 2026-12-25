@@ -25,7 +25,7 @@ import { MAX_AUDIO_BYTES, transcribe } from './transcribe.js';
 import { Vault } from './vault.js';
 import type { TgState } from './telegram-client.js';
 import { encryptMedia, MAX_IMAGE_BYTES, MAX_THUMB_BYTES, sha256, sniffImage, uploadEncrypted } from './media-out.js';
-import { addDraft, attachImage, emptyOutbox, sendingAllowed, takeDraft, tidy, type Draft, type OutboxState } from './outbox.js';
+import { addDraft, attachImage, cleanPhone, countLookup, emptyOutbox, sendingAllowed, takeDraft, tidy, type Draft, type OutboxState } from './outbox.js';
 import { VERSION_REFUSED, useLiveVersion, waVersion } from './wa-version.js';
 import { FAILURE_HINT, RETRY_MS, pullFailed, type PullFailure } from './pull-outcome.js';
 import type { AccountRecord } from './vault.js';
@@ -656,10 +656,39 @@ export class WhatsAppStore extends DurableObject<Env> {
     try {
       this.sendingOn(slot);
       const chat = this.store.listChats(jid, 1_000).find((c) => c.jid === jid);
-      if (!chat) throw new Error('there is no conversation with that chat yet, and this server never starts new ones');
+      if (!chat) throw new Error('there is no conversation with that chat yet. A new one can only be started with a phone number');
       const draft: Draft = { id: crypto.randomUUID().slice(0, 8), jid, name: chat.name, text, at: Date.now(), ...(withImage ? { image: {} } : {}) };
       this.saveOutbox(addDraft(this.outbox(), draft));
       return { ok: true, draft };
+    } catch (e: any) { return { ok: false, error: e?.message ?? 'unknown error' }; }
+  }
+
+  /**
+   * Store a draft for a phone number there is no conversation with yet. WhatsApp is asked first whether the number has
+   * an account, and answers with the account's own form of the number, which is where the draft goes. Sends nothing.
+   */
+  async draftToNumber(typed: string, text: string, slot: number, withImage = false): Promise<{ ok: true; draft: Draft; typed: string; known: boolean } | { ok: false; error: string }> {
+    try {
+      this.sendingOn(slot);
+      const digits = cleanPhone(typed);
+      // a number there is already a conversation with needs no lookup and is no new conversation
+      const direct = `${digits}@s.whatsapp.net`;
+      if (this.store.listChats(direct, 1_000).some((c) => c.jid === direct)) {
+        const r = this.draftMessage(direct, text, slot, withImage);
+        return r.ok ? { ...r, typed: digits, known: true } : r;
+      }
+      this.saveOutbox(countLookup(this.outbox()));
+      const found = await this.withSocket(async (sock) => (await sock.onWhatsApp(digits)) ?? []);
+      const hit = found.find((f) => f.exists && /^\d+(:\d+)?@s\.whatsapp\.net$/.test(f.jid));
+      if (!hit) throw new Error(`WhatsApp has no account for +${digits}. Check the number with the user`);
+      const jid = `${hit.jid.split('@')[0]!.split(':')[0]}@s.whatsapp.net`;
+      if (this.store.listChats(jid, 1_000).some((c) => c.jid === jid)) {
+        const r = this.draftMessage(jid, text, slot, withImage);
+        return r.ok ? { ...r, typed: digits, known: true } : r;
+      }
+      const draft: Draft = { id: crypto.randomUUID().slice(0, 8), jid, name: this.store.chatName(jid), text, at: Date.now(), fresh: true, ...(withImage ? { image: {} } : {}) };
+      this.saveOutbox(addDraft(this.outbox(), draft));
+      return { ok: true, draft, typed: digits, known: false };
     } catch (e: any) { return { ok: false, error: e?.message ?? 'unknown error' }; }
   }
 
@@ -739,7 +768,7 @@ export class WhatsAppStore extends DurableObject<Env> {
     } catch (e: any) {
       if (draft && !handed) {
         const s = this.outbox();
-        this.saveOutbox({ ...s, drafts: [...s.drafts, draft], sent: Math.max(0, s.sent - 1) });
+        this.saveOutbox({ ...s, drafts: [...s.drafts, draft], sent: Math.max(0, s.sent - 1), fresh: Math.max(0, (s.fresh ?? 0) - (draft.fresh ? 1 : 0)) });
         if (pictureSealed) this.setMeta(IMAGE_KEY + draft.id, pictureSealed); // taking the draft out erased its image; it comes back with the draft
       }
       return { ok: false, error: e?.message ?? 'unknown error', ...(handed ? { unsure: true } : {}) };

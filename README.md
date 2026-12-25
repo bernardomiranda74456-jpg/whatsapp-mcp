@@ -47,7 +47,7 @@ Your messages live in a SQLite database inside a Durable Object in Cloudflare, o
 
 ## What it guarantees, and what it doesn't
 
-**It reads, and sends only if you turn that on.** With `ENABLE_SENDING` set to `yes` there are two more tools: `draft_message` stores a draft and `send_draft` sends it. A draft is text, or one image (JPEG or PNG, up to 1 MB) with the text as its caption: the image is uploaded once to a link that the draft gives, is kept encrypted until the draft is sent or expires, and the send has to repeat its SHA-256. Nothing edits or deletes anything in WhatsApp.
+**It reads, and sends only if you turn that on.** With `ENABLE_SENDING` set to `yes` there are two more tools: `draft_message` stores a draft and `send_draft` sends it. A draft is text, or one image (JPEG or PNG, up to 1 MB) with the text as its caption: the image is uploaded once to a link that the draft gives, is kept encrypted until the draft is sent or expires, and the send has to repeat its SHA-256. A draft goes to a chat that exists, or, with `new_number`, to a phone number there is no conversation with yet: WhatsApp is asked first whether the number has an account, and there are at most 5 new conversations and 15 lookups a day. Nothing edits or deletes anything in WhatsApp.
 
 **Your messages are encrypted at rest. Whether the operator can read them depends on how it is run.**
 - **Your own copy** (`OWNER_PASSWORD`): the key comes from your password. There is no master key and no recovery key. Not Cloudflare, and not someone who copies the database, can read your stored messages without it.

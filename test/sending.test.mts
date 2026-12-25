@@ -8,15 +8,17 @@ const JID = '551@s.whatsapp.net';
 const meta = new Map<string, string>();
 const sent: any[] = [], relayed: any[] = [], upserted: any[] = [], uploads: any[] = [];
 const kv = new Map<string, string>();
+const lookedUp: string[] = [], started: string[] = [];
 let uploadOk = true;
 globalThis.fetch = (async (url: string, init: any) => { uploads.push([String(url), init]); return uploadOk ? Response.json({ url: 'https://mmg.test/v/1.enc', direct_path: '/v/1.enc' }) : new Response('no', { status: 500 }); }) as any;
 let ack: any = { attrs: {} }, connect = true, throwOnSend = false;
 const o: any = Object.create(WhatsAppStore.prototype);
 Object.assign(o, {
   env: { ENABLE_SENDING: 'yes' }, justSent: new Map(),
-  unlocked: { vault: new Vault(Buffer.alloc(32, 7)), store: { listChats: () => [{ jid: JID, name: 'Ana' }], resolveChat: (r: string) => (r.includes('@') ? [{ jid: r, name: r }] : r === 'Ana' ? [{ jid: JID, name: 'Ana' }] : r === 'two' ? [{ jid: JID, name: 'Ana' }, { jid: '2@s.whatsapp.net', name: 'Bia' }] : []) } },
+  unlocked: { vault: new Vault(Buffer.alloc(32, 7)), store: { listChats: () => [{ jid: JID, name: 'Ana' }, ...started.map((jid) => ({ jid, name: jid }))], chatName: (j: string) => (j === '5521971003557@s.whatsapp.net' ? 'Heitmann' : `+${j.split('@')[0]}`), resolveChat: (r: string) => (r.includes('@') ? [{ jid: r, name: r }] : r === 'Ana' ? [{ jid: JID, name: 'Ana' }] : r === 'two' ? [{ jid: JID, name: 'Ana' }, { jid: '2@s.whatsapp.net', name: 'Bia' }] : []) } },
   meta: (k: string) => meta.get(k) ?? null, setMeta: (k: string, v: string) => meta.set(k, v),
   withSocket: async (fn: any) => { if (!connect) throw new Error('could not connect to WhatsApp'); return fn({ user: { id: '1:1@s.whatsapp.net' }, waitForMessage: async () => ack, sendMessage: async (...a: any[]) => { sent.push(a); if (throwOnSend) throw new Error('boom'); },
+    onWhatsApp: async (n: string) => { lookedUp.push(n); return n === '5521900000000' ? [] : n === '5521999244481' ? [{ jid: '552199244481@s.whatsapp.net', exists: true }] : n === '5511888' + '0000000'.slice(0, 6) ? undefined : [{ jid: `${n}:3@s.whatsapp.net`, exists: true }]; },
     refreshMediaConn: async () => ({ auth: 'tok', hosts: [{ hostname: 'mmg.test' }] }), relayMessage: async (...a: any[]) => { relayed.push(a); }, upsertMessage: async (m: any) => { upserted.push(m); } }); },
   isPaired: () => true, numbers: async () => [{ slot: 1, label: 'Main' }], timezone: async () => 'UTC', unlock: async () => {}, account: async () => ({ record: {} }), firstCall: () => false,
 });
@@ -45,7 +47,7 @@ ack = { attrs: { error: '463' } }; d = await draft(); assert.match(await send(d)
 ack = undefined; d = await draft(); assert.match(await send(d), /not confirmed it yet/);
 throwOnSend = true; d = await draft(); assert.match(await send(d), /may or may not have been sent/); const n = sent.length; assert.match(await send(d), /Not sent/); assert.equal(sent.length, n); throwOnSend = false;
 assert.match(await call('draft_message', { chat: 'two', text: 'x' }), /matches several/);
-assert.match(await call('draft_message', { chat: '999@s.whatsapp.net', text: 'x' }), /never starts new ones/);
+assert.match(await call('draft_message', { chat: '999@s.whatsapp.net', text: 'x' }), /can only be started with a phone number/);
 // ---------- an image with its caption ----------
 const { decryptMedia, sha256, MAX_IMAGE_BYTES } = await import('../src/media-out.ts');
 const { readUploadLink } = await import('../src/auth.ts');
@@ -94,6 +96,52 @@ assert.match(await call('draft_message', { chat: 'Ana', text: ' ' }), /Not draft
 d = await draft(); assert.match(await send(d, { image_sha256: SHA }), /has no image/); assert.match(await send(d), /^Sent/);
 g = await imageDraft(); o.attachDraftImage(g.id, JPEG, 1); o.setSending(false); o.setSending(true);
 assert.equal(meta.get('outbox-image:' + g.id), '', 'turning sending off drops drafts and their images');
+
+// ---------- the first message to a number with no conversation yet ----------
+const NEW = '5521971003557@s.whatsapp.net';
+const toNew = (a: any) => call('draft_message', { text: 'Oi, tudo bom?', ...a });
+assert.match(await toNew({}), /give chat, or new_number, and not both/);
+assert.match(await toNew({ chat: 'Ana', new_number: '+55 21 97100-3557' }), /not both/);
+assert.match(await toNew({ new_number: '97100-3557' }), /Not drafted: that is not a full phone number/);
+assert.match(await toNew({ new_number: 'Heitmann' }), /Not drafted: that is not a phone number/);
+assert.equal(lookedUp.length, 0, 'nothing is asked of WhatsApp for something that is not a number');
+assert.match(await toNew({ new_number: '+55 21 90000-0000' }), /WhatsApp has no account for \+5521900000000/);
+let tn = await toNew({ new_number: '+55 (21) 97100-3557' });
+assert.match(tn, /NOT sent/); assert.match(tn, /To: a NEW conversation with \+5521971003557, saved here as "Heitmann", chat 5521971003557@s\.whatsapp\.net/); assert.match(tn, /Nothing says whose it is/);
+assert.deepEqual(lookedUp.slice(-1), ['5521971003557']);
+const nid = /Draft (\w+), NOT sent/.exec(tn)![1];
+assert.equal(relayed.length, 2); const sentNow = sent.length;
+assert.match(await send(nid, { chat: JID, text: 'Oi, tudo bom?' }), /recipient is not the one in the draft/);
+assert.match(await call('send_draft', { recipient_name: 'Heitmann', chat: NEW, text: 'Oi, tudo bom?', draft_id: nid }), /^Sent to Heitmann/);
+assert.equal(sent.length, sentNow + 1); assert.equal(sent[sent.length - 1][0], NEW, 'it goes to the account WhatsApp named');
+started.push(NEW);
+const looks = lookedUp.length;
+assert.match(await toNew({ new_number: '5521971003557' }), /There is already a conversation with this number/);
+assert.equal(lookedUp.length, looks, 'a number with a conversation is not looked up again');
+// the account's own form of a number can differ from what was typed (Brazil's ninth digit): the draft goes to the account
+tn = await toNew({ new_number: '+55 21 99924-4481' });
+assert.match(tn, /a NEW conversation with \+5521999244481, which WhatsApp has as \+552199244481, chat 552199244481@s\.whatsapp\.net/);
+// a failed first message does not use up the day's new conversations
+const nid2 = /Draft (\w+), NOT sent/.exec(tn)![1], freshBefore = o.outbox().fresh;
+const second = () => call('send_draft', { recipient_name: 'x', chat: '552199244481@s.whatsapp.net', text: 'Oi, tudo bom?', draft_id: nid2 });
+connect = false;
+assert.match(await second(), /Not sent: could not connect to WhatsApp/);
+assert.equal(o.outbox().fresh, freshBefore, 'not counted when nothing went out');
+connect = true;
+assert.match(await second(), /^Sent to/, 'and the draft is still there to send');
+assert.equal(o.outbox().fresh, freshBefore + 1);
+assert.equal(sent[sent.length - 1][0], '552199244481@s.whatsapp.net');
+// with a photo, the same upload step as any draft
+const ti = await toNew({ new_number: '+55 21 98888-7777', with_image: true });
+assert.match(ti, /a NEW conversation with \+5521988887777/); assert.match(ti, /Image: not uploaded yet/);
+// five new conversations a day, and no more
+const stored = () => o.outbox();
+o.saveOutbox({ ...stored(), fresh: 5 });
+assert.match(await toNew({ new_number: '+55 21 97777-6666' }), /Not drafted: the limit of 5 new conversations a day is reached/);
+assert.match(await call('draft_message', { chat: 'Ana', text: 'Oi, Ana' }), /NOT sent/, 'chats that exist go on as before');
+o.saveOutbox({ ...stored(), fresh: 0, lookups: 15 });
+assert.match(await toNew({ new_number: '+55 21 97777-6666' }), /limit of 15 number lookups a day/);
+o.saveOutbox({ ...stored(), lookups: 0, drafts: [] });
 
 d = await draft(); o.setSending(false);
 const before = sent.length;
