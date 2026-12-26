@@ -16,7 +16,7 @@ import { SearchIndex, fold, needsOf, words } from './search-index.js';
 // What each kind of blob is bound to, so one can't be swapped for another.
 const MSG = 'm', CHAT = 'c', CONTACT = 'k', NAME = 'n', ALIAS = 'l';
 
-interface MsgBlob { b: string; p?: string; s?: string; m?: MediaRef; t?: string } // body, push name, sender jid, media, transcript
+interface MsgBlob { b: string; p?: string; s?: string; m?: MediaRef; t?: string; r?: string } // body, push name, sender jid, media, transcript, sender as WhatsApp addressed it when that differs
 interface ChatRec { jid: string; name?: string | null; group: 0 | 1; push?: string; pushTs?: number }
 interface ContactRec { jid: string; name?: string | null; notify?: string | null }
 
@@ -556,6 +556,8 @@ export class Store {
           const blob: MsgBlob = { b: d.body };
           if (msg.pushName) blob.p = msg.pushName;
           if (senderJid && senderJid !== 'me') blob.s = senderJid;
+          // a read receipt has to name the sender the way the group does, which is not always the phone number
+          if (isGroup && !key.fromMe && key.participant && jidNormalizedUser(key.participant) !== senderJid) blob.r = jidNormalizedUser(key.participant);
           if (media) blob.m = media;
           this.sql.exec(
             `INSERT INTO messages (id, chat, ts, from_me, sender, type, data) VALUES (?,?,?,?,?,?,?)`,
@@ -776,6 +778,28 @@ export class Store {
       .filter((r) => !q || r.name.toLowerCase().includes(q) || r.jid.toLowerCase().includes(q))
       .sort((a, b) => b.last_ts - a.last_ts).slice(0, limit)
       .map(({ jid, name, is_group, messages, last_ts }) => ({ jid, name, is_group, messages, last_ts }));
+  }
+
+  /**
+   * What others wrote in one chat after `after` and up to `until` (seconds), oldest first, each with the address a
+   * read receipt has to name. In a group that is the sender as the group addresses them: kept with the message when
+   * it differs from the phone number, and for older messages worked back from the known pairs.
+   */
+  incomingBetween(chat: string, after: number, until: number, limit: number): { id: string; ts: number; participant?: string }[] {
+    const group = chat.endsWith('@g.us');
+    const back = new Map<string, string>();
+    if (group) for (const [lid, pn] of this.aliases()) back.set(pn, lid);
+    return this.sql
+      .exec<{ id: string; ts: number; data: ArrayBuffer }>(
+        `SELECT id, ts, data FROM messages WHERE chat = ? AND ts > ? AND ts <= ? AND from_me = 0 AND type != 'reaction' ORDER BY ts LIMIT ?`,
+        this.pj(chat), after, until, limit,
+      )
+      .toArray()
+      .map((r) => {
+        const b = this.vault.open<MsgBlob>(r.data, MSG);
+        const p = group ? b.r ?? (b.s ? back.get(b.s) ?? b.s : undefined) : undefined;
+        return { id: r.id, ts: r.ts, ...(p ? { participant: p } : {}) };
+      });
   }
 
   getMessages(opts: { chat: string; before?: number; after?: number; limit: number; newestFirst?: boolean }) {

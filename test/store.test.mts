@@ -717,5 +717,32 @@ for (const [i, cc, want] of cases) check(`toJid(${JSON.stringify(i)}, ${cc})`, t
   globalThis.fetch = real;
 }
 
+// ---------- what a read receipt needs ----------
+{
+  const { sql: q } = makeSql();
+  initSchema(q);
+  const st = new Store(q, (fn) => fn(), vault);
+  const G = '777@g.us', PN = '972500000301@s.whatsapp.net', L = '300300@lid', OLD = '972500000302@s.whatsapp.net', D = '972500000303@s.whatsapp.net';
+  st.addAlias('400400@lid', OLD);
+  st.ingestMessages([
+    M('r1', G, 1000, 'from a lid, with the number beside it', false, { key: { participant: L, participantAlt: PN } }),
+    M('r2', G, 1010, 'by number', false, { key: { participant: '972500000304@s.whatsapp.net' } }),
+    M('r3', G, 1020, 'mine', true),
+    M('r4', G, 1030, 'late', false, { key: { participant: L, participantAlt: PN } }),
+    M('d1', D, 1005, 'direct'),
+  ]);
+  // a message stored before the address was kept: only the number is known, and the pair says which lid it was
+  const row = q.exec<{ data: ArrayBuffer }>(`SELECT data FROM messages WHERE id = 'r2'`).toArray()[0]!;
+  const blob = vault.open<any>(row.data, 'm');
+  q.exec(`UPDATE messages SET data = ? WHERE id = 'r2'`, vault.seal({ ...blob, s: OLD }, 'm'));
+  const got = st.incomingBetween(G, 0, 1020, 100);
+  check('incoming messages up to a moment, oldest first, without mine', got.map((r) => r.id).join() === 'r1,r2');
+  check('a group message names its sender as the group addressed them', got[0]!.participant === L);
+  check('an older one is worked back from the known pair', got[1]!.participant === '400400@lid');
+  check('nothing after the moment asked', st.incomingBetween(G, 1010, 5000, 100).map((r) => r.id).join() === 'r4');
+  check('a direct chat needs no participant', JSON.stringify(st.incomingBetween(D, 0, 5000, 100)) === '[{"id":"d1","ts":1005}]');
+  check('the sender still reads as the phone number', st.getMessages({ chat: G, limit: 10 }).length === 4);
+}
+
 console.log(failed ? `\n${failed} FAILED` : '\nall passed');
 process.exit(failed ? 1 : 0);

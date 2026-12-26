@@ -25,7 +25,7 @@ import { MAX_AUDIO_BYTES, transcribe } from './transcribe.js';
 import { Vault } from './vault.js';
 import type { TgState } from './telegram-client.js';
 import { encryptMedia, MAX_IMAGE_BYTES, MAX_THUMB_BYTES, sha256, sniffImage, uploadEncrypted } from './media-out.js';
-import { addDraft, attachImage, cleanPhone, countLookup, emptyOutbox, sendingAllowed, takeDraft, tidy, type Draft, type OutboxState } from './outbox.js';
+import { addDraft, attachImage, cleanPhone, countLookup, emptyOutbox, sendable, sendingAllowed, takeDraft, tidy, type Draft, type OutboxState } from './outbox.js';
 import { VERSION_REFUSED, useLiveVersion, waVersion } from './wa-version.js';
 import { FAILURE_HINT, RETRY_MS, pullFailed, type PullFailure } from './pull-outcome.js';
 import type { AccountRecord } from './vault.js';
@@ -78,6 +78,9 @@ const b64 = (b: ArrayBuffer) => Buffer.from(b).toString('base64');
 export interface Unlocked { dek: string; vault: Vault; auth: ReturnType<typeof sqliteAuthState>; store: Store }
 
 const IMAGE_KEY = 'outbox-image:';
+/** The first time a chat is marked as read, how far back; and how many messages one call marks. */
+const READ_BACK_SECONDS = 14 * 86_400;
+const READ_AT_ONCE = 2_000;
 
 /** A number's label: short, one line, no markup. */
 const cleanLabel = (s: string) => String(s ?? '').replace(/[<>"'`\u0000-\u001f]/g, '').trim().slice(0, 40);
@@ -660,6 +663,29 @@ export class WhatsAppStore extends DurableObject<Env> {
       const draft: Draft = { id: crypto.randomUUID().slice(0, 8), jid, name: chat.name, text, at: Date.now(), ...(withImage ? { image: {} } : {}) };
       this.saveOutbox(addDraft(this.outbox(), draft));
       return { ok: true, draft };
+    } catch (e: any) { return { ok: false, error: e?.message ?? 'unknown error' }; }
+  }
+
+  /**
+   * Tell WhatsApp the user has read one chat, up to a moment: the chat stops showing as unread on their phone, and
+   * in a direct chat the sender may see the read ticks. Only what arrived since the last time is marked, and never
+   * anything after `until`, so that messages nobody has looked at yet stay unread.
+   */
+  async markRead(jid: string, until: number, slot: number): Promise<{ ok: true; name: string; marked: number; upTo: number } | { ok: false; error: string }> {
+    try {
+      this.sendingOn(slot);
+      if (!sendable(jid)) throw new Error('that kind of chat cannot be marked as read');
+      const chat = this.store.listChats(jid, 1_000).find((c) => c.jid === jid);
+      if (!chat) throw new Error('there is no such chat');
+      const now = Math.floor(Date.now() / 1000);
+      const raw = this.meta('read-marks');
+      const marks = raw ? this.keyed().vault.open<Record<string, number>>(Buffer.from(raw, 'base64'), 'read-marks') : {};
+      const rows = this.store.incomingBetween(jid, marks[jid] ?? now - READ_BACK_SECONDS, Math.min(until, now), READ_AT_ONCE);
+      if (!rows.length) return { ok: true, name: chat.name, marked: 0, upTo: marks[jid] ?? 0 };
+      await this.withSocket((sock) => sock.readMessages(rows.map((r) => ({ remoteJid: jid, id: r.id, fromMe: false, ...(r.participant ? { participant: r.participant } : {}) }))));
+      const upTo = rows[rows.length - 1]!.ts;
+      this.setMeta('read-marks', b64(this.keyed().vault.seal({ ...marks, [jid]: upTo }, 'read-marks')));
+      return { ok: true, name: chat.name, marked: rows.length, upTo };
     } catch (e: any) { return { ok: false, error: e?.message ?? 'unknown error' }; }
   }
 

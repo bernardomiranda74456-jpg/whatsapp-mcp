@@ -9,16 +9,18 @@ const meta = new Map<string, string>();
 const sent: any[] = [], relayed: any[] = [], upserted: any[] = [], uploads: any[] = [];
 const kv = new Map<string, string>();
 const lookedUp: string[] = [], started: string[] = [];
+const asked: any[] = [], readKeys: any[][] = []; let incoming: { id: string; ts: number; participant?: string }[] = [], readOk = true;
 let uploadOk = true;
 globalThis.fetch = (async (url: string, init: any) => { uploads.push([String(url), init]); return uploadOk ? Response.json({ url: 'https://mmg.test/v/1.enc', direct_path: '/v/1.enc' }) : new Response('no', { status: 500 }); }) as any;
 let ack: any = { attrs: {} }, connect = true, throwOnSend = false;
 const o: any = Object.create(WhatsAppStore.prototype);
 Object.assign(o, {
   env: { ENABLE_SENDING: 'yes' }, justSent: new Map(),
-  unlocked: { vault: new Vault(Buffer.alloc(32, 7)), store: { listChats: () => [{ jid: JID, name: 'Ana' }, ...started.map((jid) => ({ jid, name: jid }))], chatName: (j: string) => (j === '5521971003557@s.whatsapp.net' ? 'Heitmann' : `+${j.split('@')[0]}`), resolveChat: (r: string) => (r.includes('@') ? [{ jid: r, name: r }] : r === 'Ana' ? [{ jid: JID, name: 'Ana' }] : r === 'two' ? [{ jid: JID, name: 'Ana' }, { jid: '2@s.whatsapp.net', name: 'Bia' }] : []) } },
+  unlocked: { vault: new Vault(Buffer.alloc(32, 7)), store: { listChats: () => [{ jid: JID, name: 'Ana' }, ...started.map((jid) => ({ jid, name: jid }))], incomingBetween: (chat: string, after: number, until: number, limit: number) => { asked.push([chat, after, until, limit]); return incoming.filter((r) => r.ts > after && r.ts <= until); }, chatName: (j: string) => (j === '5521971003557@s.whatsapp.net' ? 'Heitmann' : `+${j.split('@')[0]}`), resolveChat: (r: string) => (r.includes('@') ? [{ jid: r, name: r }] : r === 'Ana' ? [{ jid: JID, name: 'Ana' }] : r === 'two' ? [{ jid: JID, name: 'Ana' }, { jid: '2@s.whatsapp.net', name: 'Bia' }] : []) } },
   meta: (k: string) => meta.get(k) ?? null, setMeta: (k: string, v: string) => meta.set(k, v),
   withSocket: async (fn: any) => { if (!connect) throw new Error('could not connect to WhatsApp'); return fn({ user: { id: '1:1@s.whatsapp.net' }, waitForMessage: async () => ack, sendMessage: async (...a: any[]) => { sent.push(a); if (throwOnSend) throw new Error('boom'); },
     onWhatsApp: async (n: string) => { lookedUp.push(n); return n === '5521900000000' ? [] : n === '5521999244481' ? [{ jid: '552199244481@s.whatsapp.net', exists: true }] : n === '5511888' + '0000000'.slice(0, 6) ? undefined : [{ jid: `${n}:3@s.whatsapp.net`, exists: true }]; },
+    readMessages: async (keys: any[]) => { if (!readOk) throw new Error('could not reach WhatsApp'); readKeys.push(keys); },
     refreshMediaConn: async () => ({ auth: 'tok', hosts: [{ hostname: 'mmg.test' }] }), relayMessage: async (...a: any[]) => { relayed.push(a); }, upsertMessage: async (m: any) => { upserted.push(m); } }); },
   isPaired: () => true, numbers: async () => [{ slot: 1, label: 'Main' }], timezone: async () => 'UTC', unlock: async () => {}, account: async () => ({ record: {} }), firstCall: () => false,
 });
@@ -142,6 +144,34 @@ assert.match(await call('draft_message', { chat: 'Ana', text: 'Oi, Ana' }), /NOT
 o.saveOutbox({ ...stored(), fresh: 0, lookups: 15 });
 assert.match(await toNew({ new_number: '+55 21 97777-6666' }), /limit of 15 number lookups a day/);
 o.saveOutbox({ ...stored(), lookups: 0, drafts: [] });
+
+// ---------- marking a chat as read ----------
+{
+  const nowS = Math.floor(Date.now() / 1000), at = (s: number) => new Date(s * 1000).toISOString();
+  incoming = [{ id: 'm1', ts: nowS - 600, participant: '1@lid' }, { id: 'm2', ts: nowS - 300, participant: '2@s.whatsapp.net' }, { id: 'm3', ts: nowS - 10, participant: '1@lid' }];
+  assert.match(await call('mark_read', { chat: 'Nobody' }), /No chat matches/);
+  assert.match(await call('mark_read', { chat: 'Ana', until: 'yesterday-ish' }), /Cannot parse date/);
+  assert.equal(readKeys.length, 0);
+  // only up to the last message that was read: what came after stays unread
+  assert.match(await call('mark_read', { chat: 'Ana', until: at(nowS - 300) }), /^Marked 2 messages in Ana as read, up to /);
+  assert.deepEqual(readKeys[0], [{ remoteJid: JID, id: 'm1', fromMe: false, participant: '1@lid' }, { remoteJid: JID, id: 'm2', fromMe: false, participant: '2@s.whatsapp.net' }]);
+  assert.ok(asked[0][1] < nowS - 13 * 86_400 && asked[0][1] > nowS - 15 * 86_400, 'the first time looks two weeks back, not at the whole history');
+  // the next call starts where the last one stopped
+  assert.match(await call('mark_read', { chat: 'Ana' }), /^Marked 1 messages in Ana/);
+  assert.deepEqual(readKeys[1].map((k: any) => k.id), ['m3']);
+  assert.equal(asked[asked.length - 1][1], nowS - 300);
+  assert.match(await call('mark_read', { chat: 'Ana' }), /Nothing new to mark in Ana/); assert.equal(readKeys.length, 2);
+  // a failure marks nothing as done, so the same messages are tried again
+  incoming.push({ id: 'm4', ts: nowS - 1 }); readOk = false;
+  assert.match(await call('mark_read', { chat: 'Ana' }), /Not marked: could not reach WhatsApp/);
+  readOk = true;
+  assert.match(await call('mark_read', { chat: 'Ana' }), /^Marked 1 messages/); assert.deepEqual(readKeys[2].map((k: any) => k.id), ['m4']);
+  assert.ok(![...meta.values()].some((v) => v.includes('s.whatsapp.net')), 'which chats were marked is stored encrypted');
+  // the number's switch covers it too
+  o.setSending(false); incoming.push({ id: 'm5', ts: nowS });
+  assert.match(await call('mark_read', { chat: 'Ana' }), /Not marked: sending is turned off/);
+  o.setSending(true); assert.equal(readKeys.length, 3);
+}
 
 d = await draft(); o.setSending(false);
 const before = sent.length;
