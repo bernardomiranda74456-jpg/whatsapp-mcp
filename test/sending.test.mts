@@ -10,6 +10,7 @@ const sent: any[] = [], relayed: any[] = [], upserted: any[] = [], uploads: any[
 const kv = new Map<string, string>();
 const lookedUp: string[] = [], started: string[] = [];
 const asked: any[] = [], readKeys: any[][] = []; let incoming: { id: string; ts: number; participant?: string }[] = [], readOk = true;
+const synced: any[] = []; let groupOk = true, groupMode = 'lid', syncOk = true;
 let uploadOk = true;
 globalThis.fetch = (async (url: string, init: any) => { uploads.push([String(url), init]); return uploadOk ? Response.json({ url: 'https://mmg.test/v/1.enc', direct_path: '/v/1.enc' }) : new Response('no', { status: 500 }); }) as any;
 let ack: any = { attrs: {} }, connect = true, throwOnSend = false;
@@ -21,6 +22,8 @@ Object.assign(o, {
   withSocket: async (fn: any) => { if (!connect) throw new Error('could not connect to WhatsApp'); return fn({ user: { id: '1:1@s.whatsapp.net' }, waitForMessage: async () => ack, sendMessage: async (...a: any[]) => { sent.push(a); if (throwOnSend) throw new Error('boom'); },
     onWhatsApp: async (n: string) => { lookedUp.push(n); return n === '5521900000000' ? [] : n === '5521999244481' ? [{ jid: '552199244481@s.whatsapp.net', exists: true }] : n === '5511888' + '0000000'.slice(0, 6) ? undefined : [{ jid: `${n}:3@s.whatsapp.net`, exists: true }]; },
     readMessages: async (keys: any[]) => { if (!readOk) throw new Error('could not reach WhatsApp'); readKeys.push(keys); },
+    groupMetadata: async (j: string) => { if (!groupOk) throw new Error('no metadata'); return { id: j, addressingMode: groupMode, participants: [{ id: '10@lid', phoneNumber: '5511910@s.whatsapp.net' }, { id: '5511920@s.whatsapp.net', lid: '20@lid' }] }; },
+    chatModify: async (mod: any, j: string) => { if (!syncOk) throw new Error('App state key not present'); synced.push([mod, j]); },
     refreshMediaConn: async () => ({ auth: 'tok', hosts: [{ hostname: 'mmg.test' }] }), relayMessage: async (...a: any[]) => { relayed.push(a); }, upsertMessage: async (m: any) => { upserted.push(m); } }); },
   isPaired: () => true, numbers: async () => [{ slot: 1, label: 'Main' }], timezone: async () => 'UTC', unlock: async () => {}, account: async () => ({ record: {} }), firstCall: () => false,
 });
@@ -167,10 +170,34 @@ o.saveOutbox({ ...stored(), lookups: 0, drafts: [] });
   readOk = true;
   assert.match(await call('mark_read', { chat: 'Ana' }), /^Marked 1 messages/); assert.deepEqual(readKeys[2].map((k: any) => k.id), ['m4']);
   assert.ok(![...meta.values()].some((v) => v.includes('s.whatsapp.net')), 'which chats were marked is stored encrypted');
+  // the chat's own read state goes too, naming the last message marked
+  assert.equal(synced.length, 3);
+  assert.deepEqual(synced[2], [{ markRead: true, lastMessages: [{ key: { remoteJid: JID, id: 'm4', fromMe: false }, messageTimestamp: nowS - 1 }] }, JID]);
+  assert.match(await call('mark_read', { chat: 'Ana', since: at(nowS - 700), until: at(nowS - 300) }), /^Marked 2 messages in Ana as read.*read state went to the user's devices too\.$/, 'a marking can be repeated from a given time');
+  assert.equal(asked[asked.length - 1][1], nowS - 700);
+  assert.match(await call('mark_read', { chat: 'Ana' }), /Nothing new to mark/, 'and repeating it does not move the place reached');
+  syncOk = false; incoming.push({ id: 'm4b', ts: nowS });
+  assert.match(await call('mark_read', { chat: 'Ana' }), /^Marked 1 messages.*could not be updated \(App state key not present\), so it may still show as unread/);
+  syncOk = true;
+  // a group addresses its members one way, and each receipt has to name the sender that way
+  {
+    const G = '777@g.us'; started.push(G); const n0 = readKeys.length;
+    incoming = [{ id: 'g1', ts: nowS - 50, participant: '5511910@s.whatsapp.net' }, { id: 'g2', ts: nowS - 40, participant: '20@lid' }, { id: 'g3', ts: nowS - 30, participant: '5511999@s.whatsapp.net' }];
+    assert.match(await call('mark_read', { chat: G }), /^Marked 3 messages in .*1 of them are from members whose address in the group is not known/);
+    assert.deepEqual(readKeys[n0].map((k: any) => k.participant), ['10@lid', '20@lid', '5511999@s.whatsapp.net'], 'by lid where the group goes by lid');
+    groupMode = 'pn';
+    assert.match(await call('mark_read', { chat: G, since: at(nowS - 100) }), /^Marked 3 messages/);
+    assert.deepEqual(readKeys[n0 + 1].map((k: any) => k.participant), ['5511910@s.whatsapp.net', '5511920@s.whatsapp.net', '5511999@s.whatsapp.net'], 'by number where it goes by number');
+    groupOk = false;
+    assert.match(await call('mark_read', { chat: G, since: at(nowS - 100) }), /^Marked 3 messages/, 'without the member list the addresses kept with the messages are used');
+    assert.deepEqual(readKeys[n0 + 2].map((k: any) => k.participant), incoming.map((r) => r.participant));
+    groupOk = true; groupMode = 'lid'; incoming = [{ id: 'm9', ts: nowS }];
+  }
   // the number's switch covers it too
+  const readSoFar = readKeys.length;
   o.setSending(false); incoming.push({ id: 'm5', ts: nowS });
   assert.match(await call('mark_read', { chat: 'Ana' }), /Not marked: sending is turned off/);
-  o.setSending(true); assert.equal(readKeys.length, 3);
+  o.setSending(true); assert.equal(readKeys.length, readSoFar);
 }
 
 d = await draft(); o.setSending(false);

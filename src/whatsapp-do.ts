@@ -14,7 +14,7 @@
 import { WriteTally, countingSql } from './write-tally.js';
 import { liveIntervals } from './polyfills.js';
 import { DurableObject } from 'cloudflare:workers';
-import { makeWASocket, DisconnectReason, generateMessageIDV2, generateWAMessageFromContent, proto } from '@whiskeysockets/baileys';
+import { makeWASocket, DisconnectReason, generateMessageIDV2, generateWAMessageFromContent, jidNormalizedUser, proto } from '@whiskeysockets/baileys';
 import type { WASocket } from '@whiskeysockets/baileys';
 import qrcode from 'qrcode-generator';
 import { sqliteAuthState } from './auth-state.js';
@@ -670,8 +670,13 @@ export class WhatsAppStore extends DurableObject<Env> {
    * Tell WhatsApp the user has read one chat, up to a moment: the chat stops showing as unread on their phone, and
    * in a direct chat the sender may see the read ticks. Only what arrived since the last time is marked, and never
    * anything after `until`, so that messages nobody has looked at yet stay unread.
+   *
+   * Two things are sent. Read receipts for the messages, each naming its sender the way the group addresses its
+   * members today (a group can address them by a private id in place of the phone number, and a receipt that names
+   * the other form is ignored). And the chat's own read state, which is what clears the unread badge on the user's
+   * devices even where messages older than the ones named here were unread too.
    */
-  async markRead(jid: string, until: number, slot: number): Promise<{ ok: true; name: string; marked: number; upTo: number } | { ok: false; error: string }> {
+  async markRead(jid: string, until: number, slot: number, since?: number): Promise<{ ok: true; name: string; marked: number; upTo: number; synced?: boolean; why?: string; unknown?: number } | { ok: false; error: string }> {
     try {
       this.sendingOn(slot);
       if (!sendable(jid)) throw new Error('that kind of chat cannot be marked as read');
@@ -680,12 +685,41 @@ export class WhatsAppStore extends DurableObject<Env> {
       const now = Math.floor(Date.now() / 1000);
       const raw = this.meta('read-marks');
       const marks = raw ? this.keyed().vault.open<Record<string, number>>(Buffer.from(raw, 'base64'), 'read-marks') : {};
-      const rows = this.store.incomingBetween(jid, marks[jid] ?? now - READ_BACK_SECONDS, Math.min(until, now), READ_AT_ONCE);
+      const rows = this.store.incomingBetween(jid, since ?? marks[jid] ?? now - READ_BACK_SECONDS, Math.min(until, now), READ_AT_ONCE);
       if (!rows.length) return { ok: true, name: chat.name, marked: 0, upTo: marks[jid] ?? 0 };
-      await this.withSocket((sock) => sock.readMessages(rows.map((r) => ({ remoteJid: jid, id: r.id, fromMe: false, ...(r.participant ? { participant: r.participant } : {}) }))));
       const upTo = rows[rows.length - 1]!.ts;
-      this.setMeta('read-marks', b64(this.keyed().vault.seal({ ...marks, [jid]: upTo }, 'read-marks')));
-      return { ok: true, name: chat.name, marked: rows.length, upTo };
+      const done = await this.withSocket(async (sock) => {
+        let keys = rows.map((r) => ({ remoteJid: jid, id: r.id, fromMe: false, ...(r.participant ? { participant: r.participant } : {}) }));
+        let unknown = 0;
+        if (jid.endsWith('@g.us')) {
+          const group = await sock.groupMetadata(jid).catch(() => null);
+          if (group) {
+            const lidOf = new Map<string, string>(), numberOf = new Map<string, string>();
+            for (const p of group.participants as { id: string; phoneNumber?: string; lid?: string }[]) {
+              const id = jidNormalizedUser(p.id), other = p.phoneNumber ?? p.lid;
+              if (!other) continue;
+              const [lid, number] = id.endsWith('@lid') ? [id, jidNormalizedUser(other)] : [jidNormalizedUser(other), id];
+              lidOf.set(number, lid); numberOf.set(lid, number);
+            }
+            const byLid = (group.addressingMode as string) === 'lid';
+            keys = keys.map((k) => {
+              if (!k.participant || k.participant.endsWith('@lid') === byLid) return k;
+              const as = byLid ? lidOf.get(k.participant) : numberOf.get(k.participant);
+              if (!as) { unknown++; return k; }
+              return { ...k, participant: as };
+            });
+          }
+        }
+        await sock.readMessages(keys);
+        let synced = false, why: string | undefined;
+        try {
+          await sock.chatModify({ markRead: true, lastMessages: [{ key: keys[keys.length - 1]!, messageTimestamp: upTo }] }, jid);
+          synced = true;
+        } catch (e: any) { why = e?.message ?? 'unknown error'; }
+        return { synced, why, unknown };
+      });
+      this.setMeta('read-marks', b64(this.keyed().vault.seal({ ...marks, [jid]: Math.max(upTo, marks[jid] ?? 0) }, 'read-marks')));
+      return { ok: true, name: chat.name, marked: rows.length, upTo, synced: done.synced, ...(done.why ? { why: done.why } : {}), ...(done.unknown ? { unknown: done.unknown } : {}) };
     } catch (e: any) { return { ok: false, error: e?.message ?? 'unknown error' }; }
   }
 

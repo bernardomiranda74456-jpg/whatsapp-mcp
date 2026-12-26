@@ -519,18 +519,24 @@ function buildServer(wa: DurableObjectStub<WhatsAppStore>, env: Env, origin: str
         inputSchema: {
           chat: z.string().describe('jid from list_chats, or a name that matches exactly one chat'),
           until: z.string().optional().describe('ISO date/time of the last message you read, with its UTC offset, like 2026-03-01T14:05-03:00. Default: now'),
+          since: z.string().optional().describe('Only to repeat a marking that did not take: ISO date/time to mark again from. Default: where the last marking stopped'),
         },
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       },
-      async ({ chat, until }) => {
+      async ({ chat, until, since }) => {
         const matches = (await wa.resolveChat(chat)) as { jid: string; name: string }[];
         if (!matches.length) return { ...text(`No chat matches "${chat}". ${NAME_HINT}`), isError: true };
         if (matches.length > 1) return { ...text(`"${chat}" matches several chats. Nothing was marked; pick one by jid:\n` + matches.map((m) => `${m.name} | ${m.jid}`).join('\n')), isError: true };
         // times are shown to the minute, so a minute named is that whole minute
         const upTo = until ? Math.floor(epoch(until)! / 60) * 60 + 59 : Math.floor(Date.now() / 1000);
-        const r = await wa.markRead(matches[0].jid, upTo, slot);
+        const r = await wa.markRead(matches[0].jid, upTo, slot, since ? epoch(since) : undefined);
         if (!r.ok) return { ...text(`Not marked: ${r.error}.`), isError: true };
-        return text(r.marked ? `Marked ${r.marked} messages in ${r.name} as read, up to ${when(r.upTo)}.` : `Nothing new to mark in ${r.name}.`);
+        if (!r.marked) return text(`Nothing new to mark in ${r.name}.`);
+        return text(
+          `Marked ${r.marked} messages in ${r.name} as read, up to ${when(r.upTo)}.` +
+            (r.synced ? " The chat's read state went to the user's devices too." : ` The chat's own read state could not be updated (${r.why}), so it may still show as unread on the phone: say so.`) +
+            (r.unknown ? ` ${r.unknown} of them are from members whose address in the group is not known, and may stay unread.` : ''),
+        );
       },
     );
   }
