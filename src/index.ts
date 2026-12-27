@@ -17,6 +17,7 @@ import { sendingAllowed } from './outbox.js';
 import { linkCode, linkPassword, linkStart, linkStatus, unlink as unlinkTelegram } from './telegram.js';
 import { telegramPage } from './telegram-page.js';
 import { MAX_IMAGE_BYTES } from './media-out.js';
+import { shortcutPage } from './shortcut-page.js';
 import { consentPage, loginPage, messagePage, pairPage } from './pages.js';
 import { completeOauth, dashboardExtra, eraseAccount, html, proceed } from './account.js';
 import { notify, type NotifyEnv } from './notify.js';
@@ -98,6 +99,8 @@ const ownerHandler = {
     if (path === '/favicon-32.png' || path === '/favicon.ico') return asset(FAVICON_32, 'image/png');
     if (path === '/apple-touch-icon.png') return asset(APPLE_TOUCH_ICON, 'image/png');
     if (path === '/og.png') return asset(SOCIAL_CARD, 'image/png');
+    // One reminder, handed from the panel to the iPhone's Shortcuts app. The reminder never reaches this server.
+    if (path === '/atalho' && (request.method === 'GET' || request.method === 'HEAD')) return shortcutPage();
     if (path === '/llms.txt') return new Response(llmsTxt(url.origin), { headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=300' } });
     // How to add the endpoint in each assistant: a page for people, the same text for an assistant helping them.
     if (path === '/connect') return html(connectPage(url.origin));
