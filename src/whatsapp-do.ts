@@ -27,6 +27,7 @@ import type { TgState } from './telegram-client.js';
 import { encryptMedia, MAX_IMAGE_BYTES, MAX_THUMB_BYTES, sha256, sniffImage, uploadEncrypted } from './media-out.js';
 import { addDraft, attachImage, cleanPhone, countLookup, emptyOutbox, sendable, sendingAllowed, takeDraft, tidy, type Draft, type OutboxState } from './outbox.js';
 import { VERSION_REFUSED, useLiveVersion, waVersion } from './wa-version.js';
+import { MAX_WAITING, openReminder, sealReminder, type Reminder } from './reminders.js';
 import { FAILURE_HINT, RETRY_MS, pullFailed, type PullFailure } from './pull-outcome.js';
 import type { AccountRecord } from './vault.js';
 import type { Env } from './index.js';
@@ -676,6 +677,64 @@ export class WhatsAppStore extends DurableObject<Env> {
    * the other form is ignored). And the chat's own read state, which is what clears the unread badge on the user's
    * devices even where messages older than the ones named here were unread too.
    */
+  // ---------- reminders waiting for the phone (see reminders.ts) ----------
+
+  /** The id of the link the phone takes them with, or null. In the clear: it is asked when there is no key. */
+  reminderFeedId(): string | null { return this.meta('reminder-feed') || null; }
+  private reminderKey(): Buffer | null {
+    const raw = this.meta('reminder-key');
+    return raw ? Buffer.from(this.keyed().vault.open<string>(Buffer.from(raw, 'base64'), 'reminder-key'), 'base64') : null;
+  }
+  private waitingReminders(): string[] {
+    const raw = this.meta('reminder-queue');
+    return raw ? JSON.parse(raw) : [];
+  }
+  /**
+   * A new link: a fresh key for what waits, filed under the link's id, so the link before it opens nothing any more.
+   * What was waiting moves to the new key. Returns the key, for the link to carry.
+   */
+  newReminderFeed(id: string): string {
+    const old = this.reminderKey(), key = Buffer.from(crypto.getRandomValues(new Uint8Array(32)));
+    const kept = old ? this.waitingReminders().map((b) => openReminder(old, b)).filter((r): r is Reminder => r !== null) : [];
+    this.setMeta('reminder-key', b64(this.keyed().vault.seal(key.toString('base64'), 'reminder-key')));
+    this.setMeta('reminder-feed', id);
+    this.setMeta('reminder-queue', JSON.stringify(kept.map((r) => sealReminder(key, r))));
+    for (const k of ['reminder-asked', 'reminder-given']) this.setMeta(k, ''); // the phone has not come by with this link yet
+    return key.toString('base64');
+  }
+  /** No link any more, and nothing waiting. */
+  dropReminderFeed() {
+    for (const k of ['reminder-key', 'reminder-feed', 'reminder-queue', 'reminder-asked', 'reminder-given']) this.setMeta(k, '');
+  }
+  queueReminder(r: Reminder): { ok: true; waiting: number } | { ok: false; error: 'no link' | 'full' } {
+    const key = this.reminderFeedId() ? this.reminderKey() : null;
+    if (!key) return { ok: false, error: 'no link' };
+    const q = this.waitingReminders();
+    if (q.length >= MAX_WAITING) return { ok: false, error: 'full' };
+    q.push(sealReminder(key, r));
+    this.setMeta('reminder-queue', JSON.stringify(q));
+    return { ok: true, waiting: q.length };
+  }
+  /**
+   * What waits, for whoever holds the link, and nothing waits after. Needs no key of this object's: the link carries
+   * the one these were sealed with. Null for any link but the current one.
+   */
+  takeReminders(id: string): string[] | null {
+    if (!id || id !== this.reminderFeedId()) return null;
+    const q = this.waitingReminders(), now = Math.floor(Date.now() / 1000);
+    this.setMeta('reminder-asked', String(now)); // every visit, so a shortcut that stopped coming shows
+    if (q.length) {
+      this.setMeta('reminder-queue', '[]');
+      this.setMeta('reminder-given', `${now}:${q.length}`);
+    }
+    return q;
+  }
+  /** How things stand, without what any reminder says. */
+  reminderStatus(): { link: boolean; waiting: number; asked: number | null; given: { at: number; n: number } | null } {
+    const g = (this.meta('reminder-given') || '').split(':').map(Number);
+    return { link: Boolean(this.reminderFeedId()), waiting: this.waitingReminders().length, asked: Number(this.meta('reminder-asked')) || null, given: g.length === 2 && g[0] ? { at: g[0], n: g[1] } : null };
+  }
+
   async markRead(jid: string, until: number, slot: number, since?: number): Promise<{ ok: true; name: string; marked: number; upTo: number; synced?: boolean; why?: string; unknown?: number } | { ok: false; error: string }> {
     try {
       this.sendingOn(slot);

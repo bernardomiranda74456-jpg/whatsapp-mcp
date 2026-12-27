@@ -181,10 +181,10 @@ export function newToken(): { token: string; id: string } {
 }
 export const tokenId = (token: string) => createHash('sha256').update(token).digest('hex');
 
-/** Wrap a DEK so that only the holder of `token` can unwrap it. */
-export function wrapForToken(token: string, dek: Buffer): string {
-  return sealBytes(hmac(Buffer.from(token), 'token-key'), dek, 'session').toString('base64');
+/** Wrap a key so that only the holder of `token` can unwrap it. `use` names what the key is for, so one kind can't pass for another. */
+export function wrapForToken(token: string, dek: Buffer, use = 'session'): string {
+  return sealBytes(hmac(Buffer.from(token), 'token-key'), dek, use).toString('base64');
 }
-export function unwrapForToken(token: string, wrapped: string): Buffer | null {
-  try { return openBytes(hmac(Buffer.from(token), 'token-key'), Buffer.from(wrapped, 'base64'), 'session'); } catch { return null; }
+export function unwrapForToken(token: string, wrapped: string, use = 'session'): Buffer | null {
+  try { return openBytes(hmac(Buffer.from(token), 'token-key'), Buffer.from(wrapped, 'base64'), use); } catch { return null; }
 }

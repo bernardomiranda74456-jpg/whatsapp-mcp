@@ -18,6 +18,8 @@ import { linkCode, linkPassword, linkStart, linkStatus, unlink as unlinkTelegram
 import { telegramPage } from './telegram-page.js';
 import { MAX_IMAGE_BYTES } from './media-out.js';
 import { shortcutPage } from './shortcut-page.js';
+import { remindersPage } from './reminders-page.js';
+import { openReminder } from './reminders.js';
 import { consentPage, loginPage, messagePage, pairPage } from './pages.js';
 import { completeOauth, dashboardExtra, eraseAccount, html, proceed } from './account.js';
 import { notify, type NotifyEnv } from './notify.js';
@@ -30,7 +32,7 @@ import { privacyPage } from './privacy.js';
 import { tosPage } from './tos.js';
 import {
   accountStub, isSetUp, isSingleUser, mintSession, NOT_SET_UP, OWNER, PAGE_SECONDS, peekPending, readSession, sessionCookie, SESSION_COOKIE,
-  unlockedNumber, readMediaLink, readUploadLink, dropUploadLink, signIn, startSignIn,
+  unlockedNumber, readMediaLink, readUploadLink, dropUploadLink, mintReminderFeed, readReminderFeed, dropReminderFeed, signIn, startSignIn,
   type AuthEnv,
 } from './auth.js';
 
@@ -112,6 +114,11 @@ const ownerHandler = {
       const who = await readSession(env, cookieValue(request, SESSION_COOKIE));
       return who ? html(telegramPage(await mintSession(env, who, PAGE_SECONDS))) : Response.redirect(`${url.origin}/setup`, 302);
     }
+    // The link a phone takes waiting reminders with (see reminders.ts): made here, by whoever is signed in.
+    if (path === '/lembretes') {
+      const who = await readSession(env, cookieValue(request, SESSION_COOKIE));
+      return who ? html(remindersPage(await mintSession(env, who, PAGE_SECONDS))) : Response.redirect(`${url.origin}/setup`, 302);
+    }
     if (path === '/signout') return new Response(null, { status: 302, headers: { location: '/', 'set-cookie': sessionCookie('', 0) } });
 
     // An MCP client wants in: show who is asking, then send the person to sign in.
@@ -160,6 +167,17 @@ const ownerHandler = {
           console.error(JSON.stringify({ telegram: step, error: String(e?.message ?? e).slice(0, 200) })); // which step failed, never what was typed
           return json({ error: 'Something went wrong on this server. Try again.' }, 500);
         }
+        return json({ error: 'not found' }, 404);
+      }
+
+      // reminders for the phone: the link is made, replaced and turned off here, behind the password. An agent has no tool for it
+      if (path.startsWith('/pair/reminders')) {
+        const step = path.slice('/pair/reminders'.length);
+        const status = async () => (await unlockedNumber(env, who, 1)).reminderStatus();
+        if (step === '' && request.method === 'GET') return json(await status());
+        if (request.method !== 'POST') return json({ error: 'not found' }, 404);
+        if (step === '/link') return json({ url: `${url.origin}/lembretes/${await mintReminderFeed(env, who)}`, status: await status() });
+        if (step === '/off') { await dropReminderFeed(env, who); return json({ status: await status() }); }
         return json({ error: 'not found' }, 404);
       }
 
@@ -281,6 +299,16 @@ const ownerHandler = {
         'content-security-policy': "sandbox; default-src 'none'; img-src 'self'; media-src 'self'", 'x-content-type-options': 'nosniff',
         'referrer-policy': 'no-referrer',
       } });
+    }
+
+    // The reminders waiting for the phone, for the shortcut that holds the link, and they wait no more. A POST, so
+    // that nothing which merely looks at an address (a preview, a browser) can empty the queue.
+    if (path.startsWith('/lembretes/')) {
+      if (request.method !== 'POST') return json({ erro: 'Use o método POST.' }, 405);
+      const feed = await readReminderFeed(env, path.slice('/lembretes/'.length));
+      const waiting = feed ? await accountStub(env, feed.userId).takeReminders(feed.id) : null;
+      if (!feed || !waiting) return json({ erro: 'Este endereço não vale mais. Crie outro na página do servidor.' }, 404);
+      return json({ lembretes: waiting.map((b) => openReminder(feed.key, b)).filter((r) => r !== null) });
     }
 
     // The image for one draft, from a link draft_message handed an agent. The link takes that one upload and nothing else.

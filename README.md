@@ -171,6 +171,7 @@ The first version stored messages in plain text. The first sign-in after you dep
 | `sync_now` | Pull new messages right now. |
 | `link_status` | Is it linked, when did it last pull, how much is stored. |
 | `relink` | Unlink and start over. A human has to scan the new QR code. |
+| `queue_reminder`, `reminders_waiting` | Leave a reminder for the Reminders app on the user's iPhone, and see how many wait. See "Reminders for the phone". |
 
 ## Naming chats
 
@@ -216,6 +217,12 @@ One Durable Object per person holds everything. Its SQLite is both the Baileys a
 
 Don't log a key, put one in a URL, or store one anywhere that outlives a session. Don't add a table that holds anything personal in a readable column.
 
+## Reminders for the phone
+
+An iPhone's Reminders app has no door a server can knock on, so the order is turned around. `queue_reminder` leaves a reminder in a queue on this server. A shortcut on the phone makes a `POST` to a private address, gets what waits as `{"lembretes": [{"titulo", "data", "nota"}]}` and creates the reminders; after that nothing waits. `data` is the time as the phone's clock should show it, with no offset.
+
+The address is made on the signed-in page `/lembretes`, shown once, and replaced or turned off there. No tool creates or shows it. It opens that queue and nothing else: what waits is sealed under a key of its own, which the address carries, and the key of the messages is never filed under it. `/atalho` is an older way to the same end, a page that hands one reminder to the Shortcuts app from a browser.
+
 ## Files
 
 | File | Job |
@@ -234,6 +241,7 @@ Don't log a key, put one in a URL, or store one anywhere that outlives a session
 | `src/search-index.ts` | The keyed Bloom filters that let search skip blocks it can't match. |
 | `src/auth-state.ts` | Baileys auth state backed by the DO's SQLite and sealed (replaces `useMultiFileAuthState`). |
 | `src/mcp.ts` | The MCP tools, and the hint that points agents at the naming tools. |
+| `src/reminders.ts`, `src/reminders-page.ts`, `src/shortcut-page.ts` | Reminders waiting for the user's phone, the page where the address is made, and the page that hands one reminder to the Shortcuts app. |
 | `src/pages.ts`, `src/landing.ts`, `src/privacy.ts`, `src/tos.ts`, `src/ui.ts` | All HTML. `ui.ts` has the shared design tokens. |
 | `src/ws-shim.ts`, `src/lru-shim.ts`, `src/polyfills.ts` | Make Baileys run on workerd. See below. |
 | `src/wa-version.ts`, `src/pull-outcome.ts` | Which WhatsApp Web version to announce, and whether a session counts as a pull. |

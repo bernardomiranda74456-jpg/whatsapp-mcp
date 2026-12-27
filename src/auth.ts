@@ -187,6 +187,39 @@ export async function readUploadLink(env: AuthEnv, token: string): Promise<{ who
 }
 export const dropUploadLink = (env: AuthEnv, token: string) => env.OAUTH_KV.delete(UPLOAD_KEY + tokenId(token));
 
+// ---------- the link a phone takes waiting reminders with ----------
+
+const FEED_KEY = 'feed:';
+
+/**
+ * A link that takes the reminders waiting for the phone, and opens nothing else. It carries the key of that queue,
+ * never the key of the messages (see reminders.ts). It lasts until the person makes another or turns it off.
+ */
+export async function mintReminderFeed(env: AuthEnv, who: Identity): Promise<string> {
+  const { token, id } = newToken();
+  const wa = await unlockedNumber(env, who, 1);
+  const old = await wa.reminderFeedId();
+  const key = await wa.newReminderFeed(id);
+  await env.OAUTH_KV.put(FEED_KEY + id, JSON.stringify({ u: who.userId, k: wrapForToken(token, Buffer.from(key, 'base64'), 'reminders') }));
+  if (old) await env.OAUTH_KV.delete(FEED_KEY + old);
+  return token;
+}
+export async function readReminderFeed(env: AuthEnv, token: string): Promise<{ userId: string; id: string; key: Buffer } | null> {
+  if (!token || token.length > 200) return null;
+  const id = tokenId(token);
+  const raw = await env.OAUTH_KV.get(FEED_KEY + id);
+  if (!raw) return null;
+  const { u, k } = JSON.parse(raw) as { u: string; k: string };
+  const key = unwrapForToken(token, k, 'reminders');
+  return key ? { userId: u, id, key } : null;
+}
+export async function dropReminderFeed(env: AuthEnv, who: Identity) {
+  const wa = await unlockedNumber(env, who, 1);
+  const old = await wa.reminderFeedId();
+  await wa.dropReminderFeed();
+  if (old) await env.OAUTH_KV.delete(FEED_KEY + old);
+}
+
 // ---------- the browser ----------
 
 export const SESSION_COOKIE = 'wa_session';
