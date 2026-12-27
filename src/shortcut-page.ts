@@ -56,7 +56,7 @@ setTimeout(function(){location.href=u},250);
 
 export function shortcutPage(): Response {
   return new Response(PAGE, { headers: {
-    'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=3600',
+    'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache', // small, and a fix must reach the phone at once
     'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-robots-tag': 'noindex',
   } });
